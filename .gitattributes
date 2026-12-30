@@ -1,0 +1,10 @@
+# Text keeps the repository's line ends, also where Git is set to write Windows' line ends into a checkout. With those,
+# the build scripts don't start and the GPU code's sources don't fit their check sums.
+* text=auto eol=lf
+# This one came with Windows' line ends and keeps them.
+gui/ui/fonts/LICENSE.txt -text
+
+*.fatbin binary
+*.spv binary
+*.png binary
+*.ttf binary

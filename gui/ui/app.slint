@@ -1,0 +1,1883 @@
+// The GUI of the stress test: one window.
+//
+// Rust fills the globals below from the lines of the run file (gui/src/view.rs).
+
+import { AboutSlint, ListView, Palette, ScrollView } from "std-widgets.slint";
+
+// The window's font, built into the program: a file for each weight that is used below (300, 400, 500, 600).
+import "fonts/IBMPlexSans-Light.ttf";
+import "fonts/IBMPlexSans-Regular.ttf";
+import "fonts/IBMPlexSans-Medium.ttf";
+import "fonts/IBMPlexSans-SemiBold.ttf";
+
+export struct TestChoice {
+    title: string,
+    // Not one of the loads that Combined runs. The top row has a gap between such a test and the others.
+    apart: bool,
+}
+
+// One load of the run on screen.
+export struct LoadLine {
+    name: string,
+    // "running", "isn't running: the reason", ...
+    state: string,
+    // The load is running now.
+    active: bool,
+    // An error was seen in this load: the one that ended the test, or wrong data that was counted.
+    error: bool,
+    speed: string,
+    time: string,
+}
+
+// One of the card's readings above the chart.
+export struct CardReading {
+    // "2,900 MHz". "– MHz" before the first reading.
+    value: string,
+    // "Core clock", or "Highest core clock" once the run has ended.
+    label: string,
+}
+
+// One run in the list of runs.
+export struct ListedRun {
+    // To the minute: "2026-01-31 12:34"
+    started: string,
+    // "Combined"
+    test: string,
+    // How long the test ran: "1:02:03". Empty if it never began.
+    tested: string,
+    // "No Errors Found", "Error in SYS: wrong data", "Didn't finish", "Running XBAR + SYS + Video"
+    result: string,
+    // "Modified test" if variables were set for the run, shown after the result. Empty otherwise.
+    modified: string,
+    // The result is an error that the test found.
+    error: bool,
+    // The run is going on.
+    running: bool,
+    // Its page can be opened. False for a run that is going on in another window.
+    opens: bool,
+    // The highest clock of the run, "2,900 MHz", and which clock it is: "SYS". Empty without readings.
+    clock: string,
+    clock-of: string,
+}
+
+// A time on the chart's axis.
+export struct Tick {
+    // From the plots' left edge.
+    pos: length,
+    label: string,
+}
+
+// One strip of the chart: a load's speed or a reading of the card, over the run's time.
+export struct Strip {
+    title: string,
+    unit: string,
+    // The colour of its line and of the mark before its name.
+    ink: color,
+    // Where Rust drew it, from the top of the plots. The height is 0 until it is drawn.
+    top: length,
+    height: length,
+    // The values at its top and bottom edge. Empty if it has no values in view.
+    hi: string,
+    lo: string,
+}
+
+// A strip's value at the crosshair.
+export struct Readout {
+    // The top of the strip and the place of the value, both from the top of the plots. `dot` is negative if there
+    // is no value.
+    top: length,
+    dot: length,
+    value: string,
+    // The colour of the strip's line.
+    ink: color,
+}
+
+// Colours and sizes. The plots, which Rust draws, use the same colours (gui/src/chart.rs). None is taken from
+// the system, so the window looks the same on every PC.
+export global Theme {
+    out property <color> surface: #171615;
+    out property <color> panel: #232120;
+    out property <color> rule: #373432;
+    out property <color> text: #f4f1ed;
+    out property <color> text-2: #c0bbb4;
+    out property <color> muted: #928c85;
+    // Red and yellow are only for errors and warnings. The other colours are easy to tell from them, also for
+    // people who can't tell red from green.
+    out property <color> error: #ff6b70;
+    // For a run that variables were set for ("Modified test"), and for a PC without an NVIDIA card.
+    out property <color> warning: #f2c14e;
+    out property <color> accent: #4cc4cf;
+    // Start, and a toggle that is on. The text and the knob on them are dark (`on-raised`).
+    out property <brush> raised: @linear-gradient(180deg, #56cfd9 0%, #1f9dab 100%);
+    out property <color> on-raised: #04161b;
+    // The fill and the border of the lit button in the top row. They are the same when the button can't be
+    // clicked, so that the button of a running test stands out from the others.
+    out property <color> lit-fill: #35312e;
+    out property <color> lit-line: #59534e;
+    // Behind selected text.
+    out property <color> selection: #1f5a68;
+    out property <length> pad: 16px;
+    out property <length> gap: 8px;
+    // The chart: the width of the strips' names and axis labels, and the height of the time labels.
+    out property <length> axis-w: 152px;
+    out property <length> time-h: 22px;
+    // The list of runs: the widths of its columns, and where they begin in a row. The result takes the rest.
+    out property <length> run-h: 32px;
+    out property <length> row-pad: 12px;
+    // At a row's right end there is also room for the scroll bar, which is 14 pixels wide with the pointer on it.
+    out property <length> row-end: self.row-pad + 14px;
+    out property <length> started-w: 126px;
+    out property <length> test-w: 84px;
+    // Wide enough for a time of more than a hundred hours: "103:34:56".
+    out property <length> tested-w: 72px;
+    out property <length> clock-of-w: 40px;
+    out property <length> clock-w: 76px;
+    out property <length> test-x: self.row-pad + self.started-w + self.pad;
+    out property <length> tested-x: self.test-x + self.test-w + self.pad;
+    out property <length> result-x: self.tested-x + self.tested-w + self.pad;
+    // A narrow list leaves out the highest clock, and the result gets its room.
+    public pure function clock-fits(row-w: length) -> bool {
+        row-w >= 760px
+    }
+    public pure function result-w(row-w: length) -> length {
+        max(0px, row-w - self.result-x - self.row-end - (self.clock-fits(row-w) ? self.clock-of-w + self.gap + self.clock-w + self.pad : 0px))
+    }
+}
+
+// The tests, and starting and stopping one.
+export global Tests {
+    in property <[TestChoice]> all;
+    in-out property <int> chosen;
+    // A test is running. No other can be chosen or started until it has ended.
+    in property <bool> running;
+    // The running test was asked to stop and is ending.
+    in property <bool> stopping;
+    // Why a test couldn't be started.
+    in property <string> problem;
+    // There is no NVIDIA card, so no test can be started.
+    in property <bool> no-card;
+    // The next test ends at the first wrong data. If off, it counts wrong data and goes on until Stop.
+    in-out property <bool> stop-on-error: true;
+    callback start();
+    callback stop();
+    // A test was clicked: its page is to be shown.
+    callback show();
+}
+
+// The history: the runs in the runs folder, newest first, below the run that this window started last.
+export global Runs {
+    // The list is on the screen.
+    in property <bool> shown;
+    in property <[ListedRun]> all;
+    // The folder has been read, at least in part. Until then the page doesn't say that there are no runs.
+    in property <bool> read;
+    // The folder is there and couldn't be opened.
+    in property <bool> closed;
+    // "12 runs in history". Empty until the folder has been read.
+    in property <string> count;
+    // How far the list is scrolled. Kept here so that the list is at the same place after a run is closed.
+    in-out property <length> scrolled;
+    // The row that the arrow keys are on. A click on a row moves it there. If the list changes, it goes along with its
+    // run.
+    in-out property <int> at;
+    // The list has the keyboard focus.
+    in-out property <bool> keyed;
+    // A run was opened, or the list was shown, with the keyboard. The page that appears takes the keyboard focus.
+    in-out property <bool> by-key;
+    // The run in this row was chosen.
+    callback open(int);
+    // The count was clicked: opens the folder in the system's file manager.
+    callback open-folder();
+    // Shows the list: from a test's page, or back from a run that was opened from it.
+    callback list();
+    // What a screen reader reads out for a run of the list.
+    public pure function name(run: ListedRun) -> string {
+        return "\{run.test}, started \{run.started}: \{run.result}\{run.modified != "" ? ". " + run.modified : ""}";
+    }
+}
+
+// The About page: what the program is, and the notice of Slint, which the window is made with.
+export global About {
+    in property <bool> shown;
+    // "0.1.0"
+    in property <string> version;
+    callback show();
+}
+
+// The screenshot. A click on the camera in the top row takes a picture of the window and opens a menu under the
+// camera: Copy puts the picture on the clipboard, Save writes it to a file.
+export global Shot {
+    // The picture is being drawn. The camera then looks as it does without the pointer on it.
+    in property <bool> taking;
+    // A picture is being copied or saved. No other can be taken until that is done.
+    in property <bool> busy;
+    // The last picture was copied or saved. A tick takes the camera's place for a moment.
+    in-out property <bool> done;
+    // The folder that the last picture was saved in: "C:\Mogaki\screenshots".
+    in property <string> saved-to;
+    // That folder is shown under the camera, for a few seconds after the save.
+    in-out property <bool> noted;
+    // The message if the last picture couldn't be taken, copied or saved.
+    in property <string> problem;
+    // Takes the picture. True if there is one to copy or save.
+    callback take() -> bool;
+    callback copy();
+    callback save();
+}
+
+// The run on screen.
+export global Shown {
+    // The run was opened from the history. Its page has a link back to it.
+    in property <bool> saved;
+    // "Combined  ·  started 2026-01-31 12:34:56  ·  NVIDIA GeForce RTX 4080"
+    in property <string> heading;
+    // ", driver 610.00": what follows the card's name and is never cut short. Empty without a name before it.
+    in property <string> heading-end;
+    // "Running XBAR + SYS + Video", or "Not started". Empty once the run has ended.
+    in property <string> status;
+    // "Modified test: STRESS_FAKE, STRESS_CLOCKS" if variables are set for the run, also before it is started. Then a
+    // line for each thing that is set and does nothing: "STRESS_FAK isn't a variable of this program." Empty otherwise.
+    in property <string> modified;
+    // The run is going on, so the spinner beside its status turns.
+    in property <bool> going;
+    // How far the spinner has turned, in turns. Rust moves it together with the chart and the clocks, so that all
+    // three are drawn at once (`refresh` in gui/src/main.rs).
+    in property <float> turn;
+    // How long the test has run: "12:34".
+    in property <string> clock;
+    in property <[LoadLine]> loads;
+    // The card's readings that matter for the run's test: the clocks that its loads test, then power and
+    // temperature. The latest values while the run goes on, the highest once it has ended. Empty for a run
+    // without readings.
+    in property <[CardReading]> readings;
+    // Remarks about the run apart from its result, one per line.
+    in property <string> notes;
+    // The result's first line: "No Errors Found", "Error in SYS after 2:13: wrong data."
+    in property <string> headline;
+    in property <bool> headline-is-error;
+    // The lines under the headline: more loads with errors, and whether Windows logged something about the card.
+    in property <string> details;
+    in property <string> saved-to;
+    // Leaves a line for `saved-to` while that is still empty, since a run that hasn't ended will be saved.
+    in property <bool> saved-to-room;
+}
+
+// The chart of the run on screen.
+export global Chart {
+    // The chart has its place on the page: the run is going on, or it has something to chart.
+    in property <bool> room;
+    // All strips in one image, which Rust draws. They are empty until the test has begun.
+    in property <image> plot;
+    // The strips have readings, so they can be pointed at, zoomed and dragged.
+    in property <bool> charted;
+    in property <[Strip]> strips;
+    in property <[Tick]> time-ticks;
+    // The crosshair. Rust moves it with the pointer, without drawing the plots again.
+    in property <bool> hover-on;
+    in property <length> hover-x;
+    // The time there, counted from the start of the test: "2:13".
+    in property <string> hover-time;
+    // The error whose marker the crosshair is on.
+    in property <string> hover-error;
+    in property <[Readout]> readout;
+    // The plots have this width and height.
+    callback resized(length, length);
+    // The wheel was turned by this much with the pointer at this x. Returns whether that zoomed.
+    callback zoom(length, length) -> bool;
+    callback pressed();
+    // The pointer was dragged this far from where it was pressed.
+    callback dragged(length);
+    // Back to the chart's usual view: the last minute of a running test, all of one that has ended.
+    callback reset();
+    // The pointer is at this x over the plots. With false, it has left them.
+    callback pointer(length, bool);
+}
+
+// The lit button's border on a side that it shares with the button beside it.
+component LitEdge inherits Rectangle {
+    width: 1px;
+    background: Theme.lit-line;
+}
+
+component Segment inherits Rectangle {
+    in property <string> text;
+    // Lit: its page is on the screen.
+    in property <bool> chosen;
+    // Has a line under its name. It marks the chosen test while another page is on the screen.
+    in property <bool> marked;
+    in property <bool> enabled: true;
+    in property <bool> first;
+    in property <bool> last;
+    // The button before it in its group is lit. The two share the border between them, and this button is drawn
+    // on top, so it draws that line again in the lit button's colour.
+    in property <bool> after-lit;
+    callback clicked();
+    // Tab brought the keyboard focus to this button, so it has an outline. After a click it has none.
+    property <bool> keyed;
+
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-checkable: true;
+    accessible-checked: root.chosen;
+    accessible-description: root.marked ? "the chosen test" : "";
+    accessible-enabled: root.enabled;
+    accessible-action-default => {
+        if (root.enabled) {
+            root.clicked();
+        }
+    }
+
+    height: 32px;
+    // As wide as its name in bold, lit or not, so that the buttons beside it don't move when another one is lit.
+    min-width: sizer.preferred-width + 24px;
+    background: root.chosen ? Theme.lit-fill
+        : touch.pressed ? Theme.rule
+        : touch.has-hover && root.enabled ? Theme.panel.brighter(0.25)
+        : Theme.panel;
+    border-width: 1px;
+    border-color: root.chosen ? Theme.lit-line : Theme.rule;
+    border-top-left-radius: root.first ? 4px : 0;
+    border-bottom-left-radius: root.first ? 4px : 0;
+    border-top-right-radius: root.last ? 4px : 0;
+    border-bottom-right-radius: root.last ? 4px : 0;
+    animate background { duration: 120ms; }
+
+    label := Text {
+        text: root.text;
+        // Bright when lit, even if it can't be clicked.
+        color: root.chosen ? Theme.text : !root.enabled ? Theme.muted : Theme.text-2;
+        font-weight: root.chosen ? 600 : 400;
+        vertical-alignment: center;
+        horizontal-alignment: center;
+        accessible-role: none;
+    }
+
+    // Invisible. Measures the name in bold.
+    sizer := Text {
+        text: root.text;
+        font-weight: 600;
+        visible: false;
+        accessible-role: none;
+    }
+
+    if root.after-lit: LitEdge {
+        x: 0;
+        height: root.height;
+    }
+    // Its left border, over the border of the button before it.
+    if root.chosen && !root.first: LitEdge {
+        x: 0;
+        height: root.height;
+    }
+
+    if root.marked: Rectangle {
+        x: 10px;
+        y: root.height - 4px;
+        width: root.width - 20px;
+        height: 2px;
+        border-radius: 1px;
+        background: Theme.accent;
+    }
+
+    // The outline for the keyboard focus. It is inside the button's border, since that is shared with the buttons
+    // beside it.
+    if scope.has-focus && root.keyed && root.enabled: Rectangle {
+        x: 1px;
+        y: 1px;
+        width: root.width - 2px;
+        height: root.height - 2px;
+        border-width: 1px;
+        border-color: Theme.text-2;
+        border-top-left-radius: root.first ? 3px : 0;
+        border-bottom-left-radius: root.first ? 3px : 0;
+        border-top-right-radius: root.last ? 3px : 0;
+        border-bottom-right-radius: root.last ? 3px : 0;
+    }
+
+    // The touch area is inside the focus scope. If the scope were on top of it, it would take the clicks.
+    //
+    // The scope is never disabled: Slint doesn't tell a disabled scope that it has lost the focus, so the outline
+    // would stay. A button that can't be clicked is skipped by Tab instead, and ignores keys and clicks.
+    scope := FocusScope {
+        focus-on-click: false;
+        focus-on-tab-navigation: root.enabled;
+        focus-gained(reason) => {
+            if (reason == FocusReason.tab-navigation) {
+                root.keyed = true;
+            }
+        }
+        key-pressed(event) => {
+            if (root.enabled && (event.text == " " || event.text == Key.Return)) {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+
+        touch := TouchArea {
+            enabled: root.enabled;
+            mouse-cursor: root.enabled ? pointer : default;
+            clicked => {
+                root.keyed = false;
+                scope.focus();
+                root.clicked();
+            }
+        }
+    }
+}
+
+// Start and Stop. Start is in the accent colour, Stop looks like the other buttons of the top row.
+component StartButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> raised;
+    in property <bool> enabled: true;
+    callback clicked();
+    // Tab brought the keyboard focus to this button, as in Segment.
+    property <bool> keyed;
+
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-enabled: root.enabled;
+    accessible-action-default => {
+        if (root.enabled) {
+            root.clicked();
+        }
+    }
+
+    height: 32px;
+    border-radius: 4px;
+    background: root.raised && root.enabled ? Theme.raised
+        : touch.pressed ? Theme.rule
+        : touch.has-hover && root.enabled ? Theme.panel.brighter(0.25)
+        : Theme.panel;
+    border-width: root.raised && root.enabled ? 0 : 1px;
+    border-color: Theme.rule;
+
+    // Start is lighter under the pointer, and darker while it is pressed.
+    if root.raised && root.enabled && touch.has-hover: Rectangle {
+        border-radius: root.border-radius;
+        background: touch.pressed ? Theme.surface.with-alpha(0.2) : white.with-alpha(0.15);
+    }
+
+    Text {
+        text: root.text;
+        color: !root.enabled ? Theme.muted : root.raised ? Theme.on-raised : Theme.text;
+        font-weight: root.raised ? 600 : 400;
+        vertical-alignment: center;
+        horizontal-alignment: center;
+        accessible-role: none;
+    }
+
+    if scope.has-focus && root.keyed && root.enabled: Rectangle {
+        x: 2px;
+        y: 2px;
+        width: root.width - 4px;
+        height: root.height - 4px;
+        border-width: 1px;
+        border-color: root.raised ? Theme.on-raised : Theme.text-2;
+        border-radius: 2px;
+    }
+
+    // Never disabled, as in Segment.
+    scope := FocusScope {
+        focus-on-click: false;
+        focus-on-tab-navigation: root.enabled;
+        focus-gained(reason) => {
+            if (reason == FocusReason.tab-navigation) {
+                root.keyed = true;
+            }
+        }
+        key-pressed(event) => {
+            if (root.enabled && (event.text == " " || event.text == Key.Return)) {
+                // A key that is held down counts once, or it would start and stop tests in turn.
+                if (!event.repeat) {
+                    root.clicked();
+                }
+                return accept;
+            }
+            return reject;
+        }
+
+        touch := TouchArea {
+            enabled: root.enabled;
+            mouse-cursor: root.enabled ? pointer : default;
+            clicked => {
+                // The keyboard focus stays where it is.
+                root.keyed = false;
+                root.clicked();
+            }
+        }
+    }
+}
+
+// An on/off switch with its name to the right.
+component Toggle inherits Rectangle {
+    in property <string> text;
+    in property <bool> enabled: true;
+    in-out property <bool> checked;
+    property <bool> keyed;
+    function change() {
+        if (root.enabled) {
+            root.checked = !root.checked;
+        }
+    }
+
+    accessible-role: switch;
+    accessible-label: root.text;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    accessible-enabled: root.enabled;
+    accessible-action-default => {
+        root.change();
+    }
+
+    HorizontalLayout {
+        spacing: 12px;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 40px;
+                height: 20px;
+                border-radius: 10px;
+                border-width: root.checked ? 0 : 1px;
+                border-color: root.enabled ? Theme.muted : Theme.rule;
+                background: !root.checked ? Theme.panel : root.enabled ? Theme.raised : Theme.rule;
+
+                Rectangle {
+                    x: root.checked ? parent.width - self.width - 4px : 4px;
+                    width: 12px;
+                    height: 12px;
+                    border-radius: 6px;
+                    background: !root.enabled ? Theme.muted : root.checked ? Theme.on-raised : Theme.text-2;
+                }
+
+                // The outline for the keyboard focus.
+                if scope.has-focus && root.keyed && root.enabled: Rectangle {
+                    x: -3px;
+                    y: -3px;
+                    width: parent.width + 6px;
+                    height: parent.height + 6px;
+                    border-width: 1px;
+                    border-color: Theme.text-2;
+                    border-radius: self.height / 2;
+                }
+            }
+        }
+        Text {
+            text: root.text;
+            color: root.enabled ? Theme.text : Theme.muted;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+
+    // Never disabled, as in Segment.
+    scope := FocusScope {
+        focus-on-click: false;
+        focus-on-tab-navigation: root.enabled;
+        focus-gained(reason) => {
+            if (reason == FocusReason.tab-navigation) {
+                root.keyed = true;
+            }
+        }
+        key-pressed(event) => {
+            if (root.enabled && (event.text == " " || event.text == Key.Return)) {
+                if (!event.repeat) {
+                    root.change();
+                }
+                return accept;
+            }
+            return reject;
+        }
+
+        TouchArea {
+            enabled: root.enabled;
+            mouse-cursor: root.enabled ? pointer : default;
+            clicked => {
+                // The keyboard focus stays where it is.
+                root.keyed = false;
+                root.change();
+            }
+        }
+    }
+}
+
+// A row of the menu under the camera.
+component MenuRow inherits Rectangle {
+    in property <string> text;
+    // Selected with the arrow keys.
+    in property <bool> keyed;
+    callback chosen();
+
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => { root.chosen(); }
+
+    height: 30px;
+    border-radius: 3px;
+    background: touch.has-hover || root.keyed ? Theme.rule : transparent;
+
+    Text {
+        x: 10px;
+        text: root.text;
+        color: Theme.text;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.chosen();
+        }
+    }
+}
+
+// The screenshot's button in the top row: a camera, replaced by a tick for a moment after a picture was copied or
+// saved. A click takes the picture and opens the menu under the button.
+component ShotButton inherits Rectangle {
+    // Tab brought the keyboard focus to this button, as in Segment.
+    property <bool> keyed;
+    // In the picture the button looks as it does without the pointer and the keyboard focus.
+    property <bool> plain: Shot.taking;
+    property <bool> ticked: Shot.done && !root.plain;
+    // The picture is taken before the menu opens, so the menu isn't in it.
+    function open() {
+        if (Shot.take()) {
+            menu.show();
+        }
+    }
+
+    accessible-role: button;
+    accessible-label: "Screenshot";
+    accessible-action-default => { root.open(); }
+
+    width: 32px;
+    height: 32px;
+    // Not animated like the other buttons' background: the picture is drawn at the click, and would still have
+    // the button's colour under the pointer.
+    background: root.plain ? Theme.panel
+        : touch.pressed ? Theme.rule
+        : touch.has-hover ? Theme.panel.brighter(0.25)
+        : Theme.panel;
+    border-width: 1px;
+    border-color: Theme.rule;
+    border-radius: 4px;
+
+    Image {
+        width: 16px;
+        height: 16px;
+        source: root.ticked ? @image-url("done.svg") : @image-url("camera.svg");
+        colorize: root.ticked ? Theme.accent : Theme.text-2;
+        accessible-role: none;
+    }
+
+    if scope.has-focus && root.keyed && !root.plain: Rectangle {
+        x: 1px;
+        y: 1px;
+        width: root.width - 2px;
+        height: root.height - 2px;
+        border-width: 1px;
+        border-color: Theme.text-2;
+        border-radius: 3px;
+    }
+
+    // How long the tick is shown.
+    Timer {
+        interval: 1.5s;
+        running: Shot.done;
+        triggered => {
+            Shot.done = false;
+        }
+    }
+
+    scope := FocusScope {
+        focus-on-click: false;
+        focus-gained(reason) => {
+            if (reason == FocusReason.tab-navigation) {
+                root.keyed = true;
+            }
+        }
+        key-pressed(event) => {
+            if (event.text == " " || event.text == Key.Return) {
+                root.open();
+                return accept;
+            }
+            return reject;
+        }
+
+        touch := TouchArea {
+            mouse-cursor: pointer;
+            clicked => {
+                root.keyed = false;
+                scope.focus();
+                root.open();
+            }
+        }
+    }
+
+    // The menu for the picture. A click on a row or anywhere else closes it, and so does Escape.
+    menu := PopupWindow {
+        x: 0;
+        y: root.height + 4px;
+        width: 104px;
+        // The row selected with the arrow keys: the first if the keyboard opened the menu, otherwise none yet.
+        property <int> at: root.keyed ? 0 : -1;
+
+        Rectangle {
+            background: Theme.panel;
+            border-width: 1px;
+            border-color: Theme.rule;
+            border-radius: 4px;
+        }
+
+        FocusScope {
+            init => {
+                self.focus();
+            }
+            key-pressed(event) => {
+                if (event.text == Key.DownArrow) {
+                    menu.at = min(menu.at + 1, 1);
+                    return accept;
+                }
+                if (event.text == Key.UpArrow) {
+                    menu.at = max(menu.at - 1, 0);
+                    return accept;
+                }
+                if (menu.at >= 0 && (event.text == Key.Return || event.text == " ")) {
+                    if (menu.at == 0) {
+                        Shot.copy();
+                    } else {
+                        Shot.save();
+                    }
+                    menu.close();
+                    return accept;
+                }
+                return reject;
+            }
+
+            VerticalLayout {
+                padding: 4px;
+                copy := MenuRow {
+                    text: "Copy";
+                    keyed: menu.at == 0;
+                    chosen => {
+                        Shot.copy();
+                    }
+                }
+                save := MenuRow {
+                    text: "Save";
+                    keyed: menu.at == 1;
+                    chosen => {
+                        Shot.save();
+                    }
+                }
+            }
+        }
+    }
+
+    // Hidden in the picture and while the menu is open.
+    if !root.plain && !menu.is-open: Tooltip {
+        text: @markdown("Screenshot");
+    }
+}
+
+// The mark beside the run's status: a ring, and on it an arc that turns while the run goes on. Before a test is
+// started there is only the ring.
+//
+// Rust sets `turn`. One of Slint's animations would be drawn at the screen's rate and not in step with the chart.
+component Spinner inherits Rectangle {
+    in property <bool> turning;
+    in property <float> turn;
+    // Where the arc begins and ends. At turn 0 it begins at the top.
+    property <angle> from: root.turn * 360deg - 90deg;
+    property <angle> to: self.from + 100deg;
+    width: 16px;
+    height: 16px;
+
+    // The paths' coordinates are pixels: the ring is 16 across, and the middle of its line is 7 from the centre.
+    Path {
+        viewbox-width: 16;
+        viewbox-height: 16;
+        stroke: Theme.rule;
+        stroke-width: 2px;
+        MoveTo { x: 15; y: 8; }
+        ArcTo { x: 1; y: 8; radius-x: 7; radius-y: 7; }
+        ArcTo { x: 15; y: 8; radius-x: 7; radius-y: 7; }
+    }
+    if root.turning: Path {
+        viewbox-width: 16;
+        viewbox-height: 16;
+        stroke: Theme.accent;
+        stroke-width: 2px;
+        stroke-line-cap: round;
+        MoveTo { x: 8 + 7 * cos(root.from); y: 8 + 7 * sin(root.from); }
+        ArcTo { x: 8 + 7 * cos(root.to); y: 8 + 7 * sin(root.to); radius-x: 7; radius-y: 7; sweep: true; }
+    }
+}
+
+// One reading: a large value over a small label.
+component Reading inherits VerticalLayout {
+    in property <string> value;
+    in property <string> label;
+    spacing: 2px;
+    Text {
+        text: root.value;
+        color: Theme.text;
+        font-size: 1.5rem;
+        font-weight: 500;
+    }
+    Text {
+        text: root.label;
+        color: Theme.muted;
+        font-size: 0.85rem;
+    }
+}
+
+component LoadRow inherits Rectangle {
+    in property <LoadLine> load;
+    height: 34px;
+
+    HorizontalLayout {
+        spacing: Theme.pad;
+        Text {
+            width: 64px;
+            text: root.load.name;
+            color: root.load.error ? Theme.error : root.load.active ? Theme.text : Theme.text-2;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+        Text {
+            horizontal-stretch: 1;
+            text: root.load.state;
+            color: root.load.error ? Theme.error : root.load.active ? Theme.text-2 : Theme.muted;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        Text {
+            width: 120px;
+            text: root.load.speed;
+            color: Theme.text;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+        }
+        Text {
+            width: 76px;
+            text: root.load.time;
+            color: Theme.text-2;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+        }
+    }
+
+    // As high as a whole number of the screen's pixels, so that the lines of all loads are equally thick.
+    Rectangle {
+        y: parent.height - self.height;
+        height: round(1px / 1phx) * 1phx;
+        background: Theme.rule.with-alpha(0.6);
+    }
+}
+
+// The chart: a strip for each load's speed and each reading, one below the other over the same stretch of time.
+// The wheel zooms, dragging moves the stretch, a double click goes back to the usual view.
+component ChartArea inherits Rectangle {
+    // The size of the plots, which Rust draws at this size.
+    property <length> plot-w: max(self.width - Theme.axis-w, 40px);
+    property <length> plots-h: max(self.height - Theme.time-h, 20px);
+    // Room for the two axis labels of each of eight strips, the most there can be. The same with fewer strips and
+    // before the chart is drawn, so that the window doesn't have to grow while a test runs.
+    min-height: 8 * 28px + 7 * 6px + Theme.time-h;
+
+    init => {
+        Chart.resized(self.plot-w, self.plots-h);
+    }
+    changed plot-w => {
+        Chart.resized(self.plot-w, self.plots-h);
+    }
+    changed plots-h => {
+        Chart.resized(self.plot-w, self.plots-h);
+    }
+
+    // Each strip's name and unit, and the values at its top and bottom edge.
+    for strip in Chart.strips: Rectangle {
+        x: 0;
+        y: strip.top;
+        width: Theme.axis-w - 8px;
+        height: strip.height;
+        visible: strip.height > 0;
+        Rectangle {
+            x: 0;
+            width: 3px;
+            height: 14px;
+            border-radius: 1.5px;
+            background: strip.ink;
+        }
+        HorizontalLayout {
+            x: 10px;
+            alignment: start;
+            spacing: 4px;
+            Text {
+                text: strip.title;
+                color: Theme.text-2;
+                font-size: 0.85rem;
+                vertical-alignment: center;
+            }
+            Text {
+                text: strip.unit;
+                color: Theme.muted;
+                font-size: 0.85rem;
+                vertical-alignment: center;
+            }
+        }
+        Text {
+            x: parent.width - self.width;
+            y: 0;
+            text: strip.hi;
+            color: Theme.muted;
+            font-size: 0.8rem;
+        }
+        Text {
+            x: parent.width - self.width;
+            y: parent.height - self.height;
+            text: strip.lo;
+            color: Theme.muted;
+            font-size: 0.8rem;
+        }
+    }
+
+    plot := Image {
+        x: Theme.axis-w;
+        y: 0;
+        width: root.plot-w;
+        height: root.plots-h;
+        source: Chart.plot;
+        image-fit: fill;
+        accessible-label: "Chart";
+    }
+
+    // The time labels. One that would overlap the crosshair's time is hidden.
+    for tick in Chart.time-ticks: Text {
+        x: Theme.axis-w + tick.pos - self.width / 2;
+        y: root.plots-h + 4px;
+        visible: !Chart.hover-on || self.x + self.width + 4px < at.x || self.x > at.x + at.width + 4px;
+        text: tick.label;
+        color: Theme.muted;
+        font-size: 0.8rem;
+    }
+
+    TouchArea {
+        x: Theme.axis-w;
+        y: 0;
+        width: root.plot-w;
+        height: root.plots-h;
+        enabled: Chart.charted;
+        mouse-cursor: self.pressed ? MouseCursor.grabbing : MouseCursor.crosshair;
+        // A turn that can't zoom any further scrolls the page, if the window is lower than it.
+        scroll-event(event) => {
+            return Chart.zoom(self.mouse-x, event.delta-y) ? accept : reject;
+        }
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                Chart.pressed();
+            }
+            if (event.kind == PointerEventKind.move) {
+                Chart.pointer(self.mouse-x, true);
+            }
+        }
+        moved => {
+            Chart.dragged(self.mouse-x - self.pressed-x);
+        }
+        double-clicked => {
+            Chart.reset();
+        }
+        changed has-hover => {
+            if (!self.has-hover) {
+                Chart.pointer(0, false);
+            }
+        }
+    }
+
+    // The crosshair, with a dot and the value on each strip. On an error's marker it has the error's colour, since it
+    // covers the marker.
+    if Chart.hover-on: Rectangle {
+        x: Theme.axis-w + Chart.hover-x;
+        y: 0;
+        width: 1px;
+        height: root.plots-h;
+        background: Chart.hover-error != "" ? Theme.error : Theme.text-2.with-alpha(0.6);
+    }
+    for reading in Chart.readout: Rectangle {
+        visible: Chart.hover-on && reading.dot >= 0;
+        x: Theme.axis-w + Chart.hover-x - 5.5px;
+        y: reading.dot - 6px;
+        width: 12px;
+        height: 12px;
+        border-radius: 6px;
+        background: reading.ink;
+        border-width: 2px;
+        border-color: Theme.panel;
+    }
+    for reading in Chart.readout: Rectangle {
+        // The place to the right of the crosshair. A value that doesn't fit there goes to the left.
+        property <length> right-of: Chart.hover-x + 10px;
+        visible: Chart.hover-on && reading.value != "";
+        x: Theme.axis-w + (self.right-of + self.width > root.plot-w ? Chart.hover-x - self.width - 9px : self.right-of);
+        y: reading.top + 2px;
+        width: value.preferred-width + 8px;
+        height: value.preferred-height + 2px;
+        background: Theme.surface.with-alpha(0.9);
+        border-radius: 3px;
+        value := Text {
+            text: reading.value;
+            color: Theme.text;
+            font-size: 0.85rem;
+        }
+    }
+
+    // The time at the crosshair, in the row of the time labels, and the error if the crosshair is on one.
+    at := Rectangle {
+        property <length> centred: Chart.hover-x - self.width / 2;
+        visible: Chart.hover-on;
+        x: Theme.axis-w + max(0px, min(self.centred, root.plot-w - self.width));
+        y: root.plots-h + 1px;
+        width: min(at-what.preferred-width, root.plot-w);
+        height: Theme.time-h - 1px;
+        background: Theme.surface;
+        at-what := HorizontalLayout {
+            padding-left: 4px;
+            padding-right: 4px;
+            spacing: 8px;
+            Text {
+                text: Chart.hover-time;
+                color: Theme.text;
+                font-size: 0.85rem;
+                font-weight: 600;
+                vertical-alignment: center;
+            }
+            if Chart.hover-error != "": Text {
+                horizontal-stretch: 1;
+                text: Chart.hover-error;
+                color: Theme.error;
+                font-size: 0.85rem;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+    }
+}
+
+// Text that can be clicked.
+component Link inherits Rectangle {
+    in property <string> text;
+    // Always underlined, and not only under the pointer or with the keyboard focus.
+    in property <bool> underlined;
+    // A key did it. Called just before `clicked`.
+    callback keyed();
+    callback clicked();
+    public function take-the-keyboard() {
+        scope.focus();
+    }
+
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => { root.clicked(); }
+
+    width: label.preferred-width;
+    height: label.preferred-height;
+
+    label := Text {
+        text: root.text;
+        color: touch.has-hover || scope.has-focus ? Theme.text : Theme.text-2;
+        font-size: 0.85rem;
+        font-weight: 500;
+        accessible-role: none;
+    }
+
+    // The underline. If it is always there, it is brighter under the pointer and with the keyboard focus.
+    Rectangle {
+        y: parent.height - 1px;
+        height: 1px;
+        background: touch.has-hover || scope.has-focus ? Theme.text-2 : root.underlined ? Theme.muted : transparent;
+    }
+
+    scope := FocusScope {
+        key-pressed(event) => {
+            if (event.text == " " || event.text == Key.Return) {
+                root.keyed();
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+
+        touch := TouchArea {
+            mouse-cursor: pointer;
+            clicked => {
+                root.clicked();
+            }
+        }
+    }
+}
+
+// The five columns of the list of runs: their names, or one run. The texts are placed by the row's width and not
+// by a layout, so that a narrow row can leave out the clock.
+component Cells inherits Rectangle {
+    in property <string> started;
+    in property <string> test;
+    in property <string> tested;
+    in property <string> result;
+    in property <string> modified;
+    in property <string> clock;
+    in property <string> clock-of;
+    // The colour of the test's name, of the result, and of the rest.
+    in property <color> test-ink: Theme.text;
+    in property <color> result-ink: Theme.text;
+    in property <color> ink: Theme.text-2;
+    in property <length> size: 1rem;
+    in property <int> test-weight: 600;
+
+    Text {
+        x: Theme.row-pad;
+        width: Theme.started-w;
+        height: 100%;
+        text: root.started;
+        color: root.ink;
+        font-size: root.size;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    Text {
+        x: Theme.test-x;
+        width: Theme.test-w;
+        height: 100%;
+        text: root.test;
+        color: root.test-ink;
+        font-size: root.size;
+        font-weight: root.test-weight;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    Text {
+        x: Theme.tested-x;
+        width: Theme.tested-w;
+        height: 100%;
+        text: root.tested;
+        color: root.ink;
+        font-size: root.size;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+    }
+    // The result, and after it "Modified test" if variables were set for the run. If the two don't fit, the result
+    // is cut short.
+    HorizontalLayout {
+        x: Theme.result-x;
+        width: Theme.result-w(root.width);
+        height: 100%;
+        alignment: start;
+        spacing: 12px;
+        Text {
+            text: root.result;
+            color: root.result-ink;
+            font-size: root.size;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        if root.modified != "": Text {
+            text: root.modified;
+            color: Theme.warning;
+            font-size: root.size;
+            vertical-alignment: center;
+        }
+    }
+    // Which clock was the highest, and the clock itself. The names line up at their left and the values at their
+    // right, so that the column has two straight edges.
+    if Theme.clock-fits(root.width): Text {
+        x: root.width - Theme.row-end - Theme.clock-w - Theme.gap - Theme.clock-of-w;
+        width: Theme.clock-of-w;
+        height: 100%;
+        text: root.clock-of;
+        color: Theme.muted;
+        font-size: root.size;
+        vertical-alignment: center;
+    }
+    if Theme.clock-fits(root.width): Text {
+        x: root.width - Theme.row-end - Theme.clock-w;
+        width: Theme.clock-w;
+        height: 100%;
+        text: root.clock;
+        color: root.ink;
+        font-size: root.size;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+    }
+}
+
+// One run in the list. A click opens its page. `RunList` handles the keys.
+component RunRow inherits Rectangle {
+    in property <ListedRun> run;
+    in property <bool> keyed;
+    callback clicked();
+
+    accessible-role: button;
+    accessible-label: Runs.name(root.run);
+    accessible-enabled: root.run.opens;
+    accessible-action-default => {
+        if (root.run.opens) {
+            root.clicked();
+        }
+    }
+
+    height: Theme.run-h;
+    background: !root.run.opens ? transparent
+        : touch.pressed ? Theme.rule
+        : touch.has-hover ? Theme.panel.brighter(0.25)
+        : transparent;
+    border-width: root.keyed ? 1px : 0;
+    border-color: Theme.text-2;
+    border-radius: 4px;
+
+    // The mark at the left of a run that is going on.
+    if root.run.running: Rectangle {
+        x: 0;
+        y: 7px;
+        width: 3px;
+        height: parent.height - 14px;
+        border-radius: 1.5px;
+        background: Theme.accent;
+    }
+
+    Cells {
+        started: root.run.started;
+        test: root.run.test;
+        tested: root.run.tested;
+        result: root.run.result;
+        modified: root.run.modified;
+        clock: root.run.clock;
+        clock-of: root.run.clock-of;
+        // A run whose page can't be opened is less bright.
+        ink: root.run.opens ? Theme.text-2 : Theme.muted;
+        test-ink: root.run.opens ? Theme.text : Theme.muted;
+        result-ink: root.run.error ? Theme.error : root.run.opens ? Theme.text : Theme.muted;
+    }
+
+    touch := TouchArea {
+        enabled: root.run.opens;
+        mouse-cursor: root.run.opens ? pointer : default;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+// The history page: the list of runs. It only says that there are none once the folder has been read.
+component RunList inherits VerticalLayout {
+    spacing: 0;
+
+    if Runs.read && Runs.all.length == 0: Rectangle {
+        vertical-stretch: 1;
+        Text {
+            text: Runs.closed ? "Couldn't be read" : "No runs have been saved.";
+            color: Theme.muted;
+        }
+    }
+    if !Runs.read: Rectangle {
+        vertical-stretch: 1;
+    }
+
+    if Runs.all.length > 0: Cells {
+        height: 26px;
+        started: "Started";
+        test: "Test";
+        tested: "Tested";
+        result: "Result";
+        clock: "Highest clock";
+        ink: Theme.muted;
+        test-ink: Theme.muted;
+        result-ink: Theme.muted;
+        size: 0.85rem;
+        test-weight: 400;
+    }
+    if Runs.all.length > 0: Rectangle {
+        height: 1px;
+        background: Theme.rule.with-alpha(0.6);
+    }
+    // The list is one stop for Tab. In it the arrow keys, Page Up, Page Down, Home and End move through all the
+    // runs, and Return or Space opens the current one.
+    if Runs.all.length > 0: keys := FocusScope {
+        vertical-stretch: 1;
+        focus-on-click: false;
+        accessible-role: list;
+        // With the keyboard focus its name is that of the current run.
+        accessible-label: self.has-focus ? Runs.name(Runs.all[Runs.at]) : "Runs";
+
+        function to(row: int) {
+            Runs.at = max(0, min(row, Runs.all.length - 1));
+            // Scrolls only as far as needed to show the whole row.
+            Runs.scrolled = min(-1 * (Runs.at + 1) * Theme.run-h + rows.visible-height, max(-1 * Runs.at * Theme.run-h, Runs.scrolled));
+            if (Runs.scrolled < -1 * Runs.at * Theme.run-h) {
+                Runs.scrolled = -1 * Runs.at * Theme.run-h;
+            }
+        }
+        function a-page() -> int {
+            return max(1, floor(rows.visible-height / Theme.run-h) - 1);
+        }
+
+        init => {
+            Runs.keyed = false;
+            if (Runs.by-key) {
+                Runs.by-key = false;
+                self.focus();
+            }
+        }
+        changed has-focus => {
+            Runs.keyed = self.has-focus;
+        }
+        key-pressed(event) => {
+            if (event.text == Key.UpArrow) {
+                self.to(Runs.at - 1);
+            } else if (event.text == Key.DownArrow) {
+                self.to(Runs.at + 1);
+            } else if (event.text == Key.PageUp) {
+                self.to(Runs.at - self.a-page());
+            } else if (event.text == Key.PageDown) {
+                self.to(Runs.at + self.a-page());
+            } else if (event.text == Key.Home) {
+                self.to(0);
+            } else if (event.text == Key.End) {
+                self.to(Runs.all.length - 1);
+            } else if ((event.text == " " || event.text == Key.Return) && Runs.all[Runs.at].opens) {
+                Runs.by-key = true;
+                Runs.open(Runs.at);
+            } else {
+                return reject;
+            }
+            return accept;
+        }
+
+        rows := ListView {
+            content-y <=> Runs.scrolled;
+            // The element around it is the list, with a name.
+            accessible-role: none;
+            for run[i] in Runs.all: RunRow {
+                run: run;
+                keyed: keys.has-focus && i == Runs.at;
+                clicked => {
+                    Runs.at = i;
+                    Runs.by-key = false;
+                    Runs.open(i);
+                }
+            }
+        }
+    }
+
+    // Only as wide as its text, so that a click beside it does nothing.
+    if Runs.count != "": HorizontalLayout {
+        alignment: start;
+        padding-top: Theme.gap;
+        to-folder := Link {
+            text: Runs.count;
+            underlined: true;
+            clicked => {
+                Runs.open-folder();
+            }
+        }
+    }
+}
+
+// Slint's notice. It opens Slint's website, so it is a button like the others here: with a hand under the pointer, a
+// stop for Tab, and a name for a screen reader.
+component SlintNotice inherits Rectangle {
+    // Tab brought the keyboard focus to it, as in Segment.
+    property <bool> keyed;
+    function open() {
+        // The address that Slint's own element opens.
+        Platform.open-url("https://slint.dev");
+    }
+
+    accessible-role: button;
+    accessible-label: "https://slint.dev";
+    accessible-action-default => {
+        root.open();
+    }
+
+    AboutSlint { }
+
+    if scope.has-focus && root.keyed: Rectangle {
+        border-width: 1px;
+        border-color: Theme.text-2;
+        border-radius: 4px;
+    }
+
+    scope := FocusScope {
+        focus-on-click: false;
+        focus-gained(reason) => {
+            if (reason == FocusReason.tab-navigation) {
+                root.keyed = true;
+            }
+        }
+        key-pressed(event) => {
+            if (event.text == " " || event.text == Key.Return) {
+                if (!event.repeat) {
+                    root.open();
+                }
+                return accept;
+            }
+            return reject;
+        }
+
+        // Lies over the touch area of Slint's own element.
+        TouchArea {
+            mouse-cursor: pointer;
+            clicked => {
+                root.keyed = false;
+                root.open();
+            }
+        }
+    }
+}
+
+// The About page, with Slint's notice.
+component AboutPage inherits Rectangle {
+    VerticalLayout {
+        alignment: center;
+        spacing: Theme.gap;
+
+        // The program's icon, as high as Slint's logo is wide. In a low window it is smaller.
+        Image {
+            preferred-height: 256px;
+            min-height: 48px;
+            source: @image-url("mogaki.svg");
+            image-fit: contain;
+            accessible-role: none;
+        }
+        Text {
+            text: "Mogaki";
+            horizontal-alignment: center;
+            font-size: 1.6rem;
+            font-weight: 600;
+            color: Theme.text;
+        }
+        Text {
+            text: "Version \{About.version}";
+            horizontal-alignment: center;
+            color: Theme.text-2;
+        }
+        Rectangle {
+            height: Theme.pad;
+        }
+        Text {
+            text: "A modern stress test for NVIDIA graphics cards.";
+            horizontal-alignment: center;
+            wrap: word-wrap;
+            color: Theme.text;
+        }
+        // The copyright line is the same as in LICENSE-EXCEPTION.txt.
+        Text {
+            text: "© 2026 huskbound. Free software under the GNU GPL 3 (see LICENSE.txt), with no warranty.";
+            horizontal-alignment: center;
+            wrap: word-wrap;
+            color: Theme.muted;
+            font-size: 0.85rem;
+        }
+        Rectangle {
+            height: 2 * Theme.pad;
+        }
+        HorizontalLayout {
+            alignment: center;
+            slint-notice := SlintNotice { }
+        }
+    }
+}
+
+// A run: live, or read from its file.
+component RunView inherits VerticalLayout {
+    spacing: Theme.pad;
+
+    // The run's status or result, and the time tested.
+    HorizontalLayout {
+        spacing: Theme.pad;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 4px;
+            // Which run this is, after a link back to the history if it was opened from there.
+            HorizontalLayout {
+                spacing: 12px;
+                if Shown.saved: to-history := Link {
+                    text: "‹ History";
+                    init => {
+                        if (Runs.by-key) {
+                            Runs.by-key = false;
+                            self.take-the-keyboard();
+                        }
+                    }
+                    keyed => {
+                        Runs.by-key = true;
+                    }
+                    clicked => {
+                        Runs.list();
+                    }
+                }
+                // In a window that is too narrow for the line, the first text is cut short, and it ends with the
+                // card's name. The driver's version after it stays whole.
+                HorizontalLayout {
+                    horizontal-stretch: 1;
+                    heading := Text {
+                        horizontal-stretch: 0;
+                        text: Shown.heading;
+                        color: Theme.muted;
+                        font-size: 0.85rem;
+                        overflow: elide;
+                        accessible-label: Shown.heading + Shown.heading-end;
+                    }
+                    heading-end := Text {
+                        horizontal-stretch: 0;
+                        text: Shown.heading-end;
+                        color: Theme.muted;
+                        font-size: 0.85rem;
+                        accessible-role: none;
+                    }
+                    Rectangle {
+                        horizontal-stretch: 1;
+                    }
+                }
+            }
+            // The spinner with the status, or the result. An error is known a while before the run ends. It is
+            // shown at once, with the status beside it.
+            HorizontalLayout {
+                spacing: 10px;
+                if Shown.status != "": Rectangle {
+                    width: spinner.width;
+                    spinner := Spinner {
+                        y: (parent.height - self.height) / 2;
+                        turning: Shown.going;
+                        turn: Shown.turn;
+                    }
+                }
+                Text {
+                    text: Shown.headline != "" ? Shown.headline : Shown.status;
+                    color: Shown.headline-is-error ? Theme.error : Theme.text;
+                    font-size: 1.3rem;
+                    font-weight: 600;
+                    wrap: word-wrap;
+                    // A screen reader reads it out when it changes.
+                    accessible-live-region: polite;
+                }
+                if Shown.headline != "" && Shown.status != "": Text {
+                    horizontal-stretch: 1;
+                    text: Shown.status;
+                    color: Theme.text-2;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+            if Shown.modified != "": Text {
+                text: Shown.modified;
+                color: Theme.warning;
+                wrap: word-wrap;
+            }
+        }
+        if Shown.clock != "": Text {
+            text: Shown.clock;
+            color: Theme.text;
+            font-size: 2rem;
+            font-weight: 300;
+            vertical-alignment: center;
+            accessible-label: "Time tested: \{Shown.clock}";
+        }
+    }
+
+    // The details of the result, as text that can be selected and copied. As high as the text up to a limit. Longer
+    // text scrolls.
+    if Shown.details != "": Rectangle {
+        height: min(details.preferred-height + 16px, 168px);
+        background: Theme.panel;
+        border-radius: 4px;
+        // The text's cursor was moved, by a click or a key. Then the cursor is enough to show the focus.
+        property <bool> moved;
+        // The outline for the keyboard focus.
+        if details.has-focus && !self.moved: Rectangle {
+            x: 2px;
+            y: 2px;
+            width: parent.width - 4px;
+            height: parent.height - 4px;
+            border-width: 1px;
+            border-color: Theme.text-2;
+            border-radius: 2px;
+        }
+        ScrollView {
+            x: 8px;
+            y: 8px;
+            width: parent.width - 8px;
+            height: parent.height - 16px;
+            content-width: self.visible-width;
+            content-height: details.preferred-height;
+            details := TextInput {
+                width: parent.content-width - 8px;
+                text: Shown.details;
+                read-only: true;
+                wrap: word-wrap;
+                color: Theme.text;
+                selection-background-color: Theme.selection;
+                selection-foreground-color: Theme.text;
+                accessible-label: "What was seen";
+                cursor-position-changed => {
+                    moved = self.has-focus;
+                }
+                changed has-focus => {
+                    if (!self.has-focus) {
+                        moved = false;
+                    }
+                }
+            }
+        }
+    }
+
+    if Shown.notes != "": Text {
+        text: Shown.notes;
+        color: Theme.text-2;
+        wrap: word-wrap;
+    }
+
+    VerticalLayout {
+        for load in Shown.loads: LoadRow {
+            load: load;
+        }
+    }
+
+    if Shown.readings.length > 0: HorizontalLayout {
+        spacing: 40px;
+        alignment: start;
+        for reading in Shown.readings: Reading {
+            value: reading.value;
+            label: reading.label;
+        }
+    }
+
+    // The chart has its place from the start of a run, so that nothing moves when it is first drawn.
+    if Chart.room: ChartArea {
+        vertical-stretch: 1;
+    }
+    if !Chart.room: Rectangle {
+        vertical-stretch: 1;
+    }
+
+    if Shown.saved-to != "" || Shown.saved-to-room: saved-to := TextInput {
+        text: Shown.saved-to;
+        read-only: true;
+        single-line: true;
+        color: Theme.muted;
+        selection-background-color: Theme.selection;
+        selection-foreground-color: Theme.text;
+        font-size: 0.85rem;
+        accessible-label: "Run file";
+        // It has a line under it for the keyboard focus, as a link has. Not after a click, as in the box above.
+        property <bool> moved;
+        cursor-position-changed => {
+            self.moved = self.has-focus;
+        }
+        changed has-focus => {
+            if (!self.has-focus) {
+                self.moved = false;
+            }
+        }
+        if self.has-focus && !self.moved: Rectangle {
+            x: 0;
+            y: parent.height - 1px;
+            width: min(parent.preferred-width, parent.width);
+            height: 1px;
+            background: Theme.text-2;
+        }
+    }
+}
+
+export component AppWindow inherits Window {
+    title: "Mogaki GPU Stress Test";
+    preferred-width: 900px;
+    preferred-height: 840px;
+    // The top row needs this width.
+    min-width: 831px;
+    // Lower than a run's page needs, for small screens. The page then scrolls. The About page needs this height.
+    min-height: 440px;
+    background: Theme.surface;
+    default-font-size: 14px;
+    // The font's digits are all equally wide, so a reading doesn't move when it changes.
+    default-font-family: "IBM Plex Sans";
+
+    // The history is on the screen: the list, or a run that was opened from it.
+    property <bool> in-history: !About.shown && (Runs.shown || Shown.saved);
+    // The chosen test's page is on the screen: its run in this window, or the test before its run. Its button is
+    // then lit.
+    property <bool> on-test: !About.shown && !root.in-history;
+
+    init => {
+        Palette.color-scheme = ColorScheme.dark;
+    }
+
+    VerticalLayout {
+        padding: Theme.pad;
+        spacing: Theme.pad;
+
+        // The top row.
+        HorizontalLayout {
+            spacing: Theme.pad;
+            HorizontalLayout {
+                horizontal-stretch: 0;
+                spacing: -1px;
+                for test[i] in Tests.all: HorizontalLayout {
+                    // Combined and the three loads it runs are one group of buttons. Core is a group of its own,
+                    // with a gap between the two.
+                    property <bool> begins: i == 0 || Tests.all[i - 1].apart != test.apart;
+                    property <bool> ends: i == Tests.all.length - 1 || Tests.all[i + 1].apart != test.apart;
+                    // The buttons of a group overlap by the width of their border.
+                    padding-left: self.begins && i > 0 ? 8px + 1px : 0;
+                    Segment {
+                        text: test.title;
+                        // Only the button whose page is on the screen is lit. With the history or the About page,
+                        // that is History or About and no test.
+                        chosen: i == Tests.chosen && root.on-test;
+                        // The test that Start would start then has a line under its name.
+                        marked: i == Tests.chosen && !root.on-test;
+                        // No other test can be chosen while one runs. From another page, its own button leads back
+                        // to it.
+                        enabled: !Tests.running || (i == Tests.chosen && !root.on-test);
+                        first: parent.begins;
+                        last: parent.ends;
+                        after-lit: !parent.begins && i - 1 == Tests.chosen && root.on-test;
+                        clicked => {
+                            Tests.chosen = i;
+                            Tests.show();
+                        }
+                    }
+                }
+            }
+            // Applies from the start of a test, so it can't be changed during one.
+            stop-on-error := Toggle {
+                horizontal-stretch: 0;
+                text: "Stop on error";
+                checked <=> Tests.stop-on-error;
+                enabled: !Tests.running;
+            }
+            // The free width is between the tests and the pages.
+            Rectangle {
+                horizontal-stretch: 1;
+            }
+            // Not beside Start and Stop, so that a click that misses it doesn't end a test.
+            shot := ShotButton {
+                horizontal-stretch: 0;
+            }
+            // Both pages can be opened while a test runs. Their buttons are lit like a test's.
+            HorizontalLayout {
+                horizontal-stretch: 0;
+                spacing: -1px;
+                history := Segment {
+                    text: "History";
+                    chosen: root.in-history;
+                    first: true;
+                    clicked => {
+                        Runs.by-key = false;
+                        Runs.list();
+                    }
+                }
+                about := Segment {
+                    text: "About";
+                    chosen: About.shown;
+                    last: true;
+                    after-lit: root.in-history;
+                    clicked => {
+                        About.show();
+                    }
+                }
+            }
+            start-stop := StartButton {
+                horizontal-stretch: 0;
+                min-width: 96px;
+                text: Tests.stopping ? "Stopping ..." : Tests.running ? "Stop" : "Start";
+                raised: !Tests.running;
+                // A test that was started before it was known that there is no card can still be stopped.
+                enabled: Tests.running ? !Tests.stopping : !Tests.no-card;
+                clicked => {
+                    if (Tests.running) {
+                        Tests.stop();
+                    } else {
+                        Tests.start();
+                    }
+                }
+            }
+        }
+
+        // Shown on every page.
+        if Tests.no-card: Text {
+            text: "No NVIDIA card or driver was found. Mogaki only tests NVIDIA cards.";
+            color: Theme.warning;
+            wrap: word-wrap;
+        }
+        if Tests.problem != "": Text {
+            text: Tests.problem;
+            color: Theme.error;
+            wrap: word-wrap;
+        }
+        if Shot.problem != "": Text {
+            text: Shot.problem;
+            color: Theme.error;
+            wrap: word-wrap;
+        }
+
+        Rectangle {
+            height: 1px;
+            background: Theme.rule;
+        }
+
+        if About.shown: AboutPage {
+            vertical-stretch: 1;
+        }
+        if !About.shown && Runs.shown: RunList {
+            vertical-stretch: 1;
+        }
+        // A run: the chosen test's in this window, or one that was opened from the history. For a test that this
+        // window hasn't started, the page without values.
+        if !About.shown && !Runs.shown: Rectangle {
+            vertical-stretch: 1;
+            // It reaches to the window's edge, so that the scroll bar of a low window is in the margin.
+            page := ScrollView {
+                x: 0;
+                width: parent.width + Theme.pad;
+                height: parent.height;
+                content-width: self.visible-width;
+                content-height: max(self.visible-height, run-view.min-height);
+                run-view := RunView {
+                    x: 0;
+                    width: page.visible-width - Theme.pad;
+                    height: page.content-height;
+                }
+            }
+        }
+    }
+
+    // Where the picture was saved, shown under the camera for a few seconds. Clicks go through to what is under it.
+    // It isn't in the next picture.
+    if Shot.noted && !Shot.taking: Rectangle {
+        x: max(Theme.pad, min(shot.absolute-position.x, root.width - self.width - Theme.pad));
+        y: shot.absolute-position.y + shot.height + 4px;
+        width: min(note.preferred-width, 420px) + 16px;
+        height: note.preferred-height + 12px;
+        background: Theme.panel;
+        border-width: 1px;
+        border-color: Theme.rule;
+        border-radius: 4px;
+        note := Text {
+            x: 8px;
+            y: 6px;
+            width: parent.width - 16px;
+            text: "Saved to " + Shot.saved-to;
+            color: Theme.text-2;
+            wrap: char-wrap;
+        }
+    }
+    Timer {
+        interval: 5s;
+        running: Shot.noted;
+        triggered => {
+            Shot.noted = false;
+        }
+    }
+}

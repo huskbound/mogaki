@@ -1,0 +1,52 @@
+#version 460
+// The job that runs beside the frame on a queue of its own, as a game's async compute does.
+// Every element alternates between a stall and a burst: four reads from places in a large pool that have nothing
+// to do with each other, then a run of arithmetic on what was read. All threads do this in step, so the shader
+// units wait on memory together and compute together. The job's result depends only on its numbers, so the same
+// job run twice must give the same sums.
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0, std430) readonly buffer Pool { uint pool[]; };
+layout(set = 0, binding = 1, std430) writeonly buffer Out { uint result[]; };
+layout(push_constant) uniform Push {
+    uint seed;
+    uint job;     // differs from frame to frame
+    uint steps;   // arithmetic steps in a burst
+    uint rounds;  // stalls and bursts per element
+    uint mask;    // words in the pool, minus one
+    uint count;   // elements in this job
+    uint base;    // where this job's sums start
+} P;
+
+uint hash(uint i) {
+    i *= 2654435761u;
+    i ^= i >> 15;
+    i *= 0x85ebca6bu;
+    return i ^ (i >> 13);
+}
+
+float from_word(uint w) {
+    return 0.1 + float(w >> 12) * (0.9 / 1048576.0);
+}
+
+void main() {
+    uint e = gl_GlobalInvocationID.x;
+    if (e >= P.count) return;
+    uint s = hash(e ^ P.seed) ^ hash(P.job + 0x7f4a7c15u);
+    uint acc = s;
+    for (uint r = 0u; r < P.rounds; r++) {
+        uint w0 = pool[hash(s) & P.mask];
+        uint w1 = pool[hash(s + 1u) & P.mask];
+        uint w2 = pool[hash(s + 2u) & P.mask];
+        uint w3 = pool[hash(s + 3u) & P.mask];
+        float a = from_word(w0), b = from_word(w1), c = from_word(w2), d = from_word(w3);
+        for (uint i = 0u; i < P.steps; i++) {
+            a = fma(-a, a, 1.9);
+            b = fma(-b, b, 1.9);
+            c = fma(-c, c, 1.9);
+            d = fma(-d, d, 1.9);
+        }
+        s = hash(s ^ floatBitsToUint(a)) + floatBitsToUint(b);
+        acc += hash(floatBitsToUint(c) ^ w0) + (floatBitsToUint(d) ^ w3) + w1 * 3u + w2 * 5u;
+    }
+    result[e] = acc ^ s;
+}

@@ -1,0 +1,71 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+// Adds up what a drawing produced, so that two drawings of the same frame can be compared by a few numbers.
+// The picture is cut into squares of 64 x 64 pixels. Each thread walks 64 pixels of one column and adds to its
+// square's sums, one per kind of output. The sums are of whole numbers, so the order the threads finish in
+// doesn't matter.
+// It runs at two moments of a drawing: after the lighting pass, for the lit picture alone, and at the end, for
+// everything else. Each time it runs twice, into two sets of sums, so that a fault in the adding up shows as such.
+#include "common.glsl"
+
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 8) uniform sampler2D gbuf_albedo;
+layout(set = 0, binding = 9) uniform sampler2D gbuf_normal;
+layout(set = 0, binding = 10) uniform usampler2D gbuf_id;
+layout(set = 0, binding = 11) uniform sampler2D depth;
+layout(set = 0, binding = 14) uniform sampler2D hdr;
+layout(set = 0, binding = 16, rgba16f) uniform readonly image2D history_now;
+layout(set = 0, binding = 17) uniform sampler2D glow;
+layout(set = 0, binding = 18, rgba8) uniform readonly image2D final;
+layout(set = 0, binding = 20, std430) buffer Sums { uint sums[]; };
+layout(push_constant) uniform Push {
+    uint base;  // where this set of sums starts
+    uint when;  // 0: after the lighting pass, 1: at the end of the drawing
+} P;
+
+// As in frame.rs: squares across, rows of squares, and the kinds of output in the order the frame makes them.
+const uint ACROSS = 64u, ROWS = 32u, SQUARES = ACROSS * ROWS;
+const uint GEOMETRY = 0u, SURFACES = 1u, LIGHTING = 2u, SMOKE = 3u, GLOW = 4u, HISTORY = 5u, FINAL = 6u;
+
+uint fold(vec4 v, uint m) {
+    return hash(floatBitsToUint(v.x) ^ m) + hash(floatBitsToUint(v.y) + m) + hash(floatBitsToUint(v.z) ^ (m * 3u)) + hash(floatBitsToUint(v.w) + m * 5u);
+}
+
+void main() {
+    ivec2 size = ivec2(F.size.xy);
+    int x = int(gl_GlobalInvocationID.x);
+    uint row = gl_GlobalInvocationID.y;
+    if (x >= size.x || row >= ROWS || uint(x) >= ACROSS * 64u) return;
+    uint square = row * ACROSS + uint(x) / 64u;
+    int top = int(row) * 64, bottom = min(top + 64, size.y);
+
+    if (P.when == 0u) {
+        uint lit = 0u;
+        for (int y = top; y < bottom; y++) {
+            lit += fold(texelFetch(hdr, ivec2(x, y), 0), hash(uint(x) + uint(y) * 4099u));
+        }
+        atomicAdd(sums[P.base + LIGHTING * SQUARES + square], lit);
+        return;
+    }
+
+    uint geometry = 0u, surface = 0u, smoke = 0u, glowing = 0u, history = 0u, picture = 0u;
+    ivec2 glow_size = max(size >> 1, ivec2(1));  // the glow's finest level has half the picture's size
+    for (int y = top; y < bottom; y++) {
+        ivec2 px = ivec2(x, y);
+        uint m = hash(uint(x) + uint(y) * 4099u);
+        geometry += hash(texelFetch(gbuf_id, px, 0).r ^ m) + hash(floatBitsToUint(texelFetch(depth, px, 0).r) + m);
+        surface += fold(texelFetch(gbuf_albedo, px, 0), m) + fold(texelFetch(gbuf_normal, px, 0), m * 7u);
+        smoke += fold(texelFetch(hdr, px, 0), m);
+        if ((x & 1) == 0 && (y & 1) == 0 && (x >> 1) < glow_size.x && (y >> 1) < glow_size.y) {
+            glowing += fold(texelFetch(glow, px >> 1, 0), m);
+        }
+        history += fold(imageLoad(history_now, px), m * 7u);
+        picture += fold(imageLoad(final, px), m);
+    }
+    atomicAdd(sums[P.base + GEOMETRY * SQUARES + square], geometry);
+    atomicAdd(sums[P.base + SURFACES * SQUARES + square], surface);
+    atomicAdd(sums[P.base + SMOKE * SQUARES + square], smoke);
+    atomicAdd(sums[P.base + GLOW * SQUARES + square], glowing);
+    atomicAdd(sums[P.base + HISTORY * SQUARES + square], history);
+    atomicAdd(sums[P.base + FINAL * SQUARES + square], picture);
+}

@@ -1,0 +1,91 @@
+# Checks every change: the licence list, the lints, the tests, the GUI, and that the compiled GPU code matches its
+# sources. No graphics card is needed. Each job has its own machine, because some tests depend on timing.
+name: Check
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  # release.yml runs these jobs too.
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    name: Licences, lints and tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The Core tests run on Mesa's software driver. llvm has the resource compiler that the program for Windows needs.
+      - name: Install what the lints and tests need
+        run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends libfontconfig-dev libvulkan1 llvm mesa-vulkan-drivers pkg-config
+      # If it isn't, the Core tests pass and check nothing (tests/core.rs).
+      - name: Mesa's software driver is where the Core tests look for it
+        run: ls /usr/share/vulkan/icd.d/lvp_icd.json
+      - name: Licence list
+        run: python3 licenses/make.py --check
+      # Some of the source is compiled for one of the two systems only.
+      - name: Lints for Linux
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Lints for Windows
+        run: cargo clippy --locked --all-targets --target x86_64-pc-windows-msvc -- -D warnings
+      - name: Tests
+        run: cargo test --locked --no-fail-fast
+      # Left out of the tests above, since it waits for the limit itself.
+      - name: The limit that takes three minutes
+        run: cargo test --locked --test limits -- --ignored
+
+  gui:
+    name: GUI
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install what the GUI needs
+        run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends libfontconfig-dev pkg-config
+      - name: Click through the window
+        run: python3 gui/check.py --shots "$RUNNER_TEMP/shots"
+      # A picture of each screen, for what the check's words don't show.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: pictures
+          path: ${{ runner.temp }}/shots
+
+  gpu-code:
+    name: GPU code
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the shader compiler
+        run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends glslang-tools spirv-tools
+      # The parts of CUDA 13.5.1 that compile the .cu files, from NVIDIA. They are under NVIDIA's licence for the CUDA
+      # Toolkit (https://docs.nvidia.com/cuda/eula). The checksums are those of NVIDIA's list, redistrib_13.5.1.json.
+      - name: Download NVIDIA's compiler
+        run: |
+          mkdir "$RUNNER_TEMP/cuda" && cd "$RUNNER_TEMP"
+          while read -r sum part version; do
+            file=$part-linux-x86_64-$version-archive.tar.xz
+            curl --fail --silent --show-error --location --retry 3 --output "$file" "https://developer.download.nvidia.com/compute/cuda/redist/$part/linux-x86_64/$file"
+            echo "$sum  $file" | sha256sum --check
+            tar --extract --file "$file" --directory cuda --strip-components 1
+          done <<'PARTS'
+          76d11137cd996c32fbc81e6100625767101d6134a7f0a8d53ed6cbe8cb92b98d cuda_nvcc 13.5.79
+          4112b29757a19e88b2a3e580575f067b16e2699d331b4323967ee1951bc7be5c cuda_crt 13.5.79
+          f1d6e5fa74d91c7c18ebeeb13d0067530ad288b6b173b643167a97b8870a3826 cuda_cudart 13.5.76
+          00f710d7596767458b8fb40ed184d7649ec6861e88666cd96288b5daa46ec130 libnvvm 13.5.79
+          PARTS
+      - name: Compile the GPU code
+        run: NVCC="$RUNNER_TEMP/cuda/bin/nvcc" gpu/build.sh && gpu/core/build.sh
+      - name: Compare it with the files in the repository
+        run: git diff --exit-code --stat -- gpu

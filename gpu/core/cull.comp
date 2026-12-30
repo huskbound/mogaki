@@ -1,0 +1,25 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+// Builds the list of lights that can reach each screen tile: every tile looks through all the lights, in order,
+// and keeps the first TILE_LIGHTS that reach it. The same frame always gives the same lists, which the check needs.
+#include "common.glsl"
+
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 2, std430) readonly buffer Lights { Light lights[]; };
+layout(set = 0, binding = 3, std430) writeonly buffer TileCounts { uint tile_count[]; };
+layout(set = 0, binding = 4, std430) writeonly buffer TileLists { uint tile_list[]; };
+
+void main() {
+    uint t = gl_GlobalInvocationID.x;
+    if (t >= F.tiles_x * F.tiles_y) return;
+    uvec2 tile = uvec2(t % F.tiles_x, t / F.tiles_x);
+    uint n = 0u;
+    for (uint l = 0u; l < F.lights && n < TILE_LIGHTS; l++) {
+        uint r = lights[l].rect;
+        if (tile.x >= (r & 255u) && tile.y >= ((r >> 8) & 255u) && tile.x <= ((r >> 16) & 255u) && tile.y <= (r >> 24)) {
+            tile_list[t * TILE_LIGHTS + n] = l;
+            n++;
+        }
+    }
+    tile_count[t] = n;
+}

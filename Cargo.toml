@@ -1,0 +1,48 @@
+[package]
+name = "mogaki"
+version = "0.1.0"
+edition = "2021"
+# The oldest Rust that the libraries take: Slint 1.19.1 asks for 1.95, and parlance, which it brings, for 1.96.
+# The program is built and tested with the one in rust-toolchain.toml.
+rust-version = "1.96"
+# The exception is the additional permission in LICENSE-EXCEPTION.txt.
+license = "GPL-3.0-or-later WITH GPL-3.0-linking-exception"
+description = "Stress test for the core, XBAR, SYS and video clocks of NVIDIA graphics cards."
+repository = "https://github.com/huskbound/mogaki"
+build = "gui/build.rs"
+# A program, not a library for others: this keeps it from being put on crates.io by mistake.
+publish = false
+
+# One program. Without arguments it opens the GUI (gui/), and with them it runs from the command line (src/cli.rs).
+# The engine and each load are copies of it that it starts with arguments.
+[[bin]]
+name = "mogaki"
+path = "gui/src/main.rs"
+
+[dependencies]
+ash = "0.38"
+libloading = "0.8"
+serde_json = { version = "1", features = ["preserve_order"] }
+# Only the software renderer: the CPU draws the window, so drawing it takes nothing from the card under test
+# and goes on through a driver reset. Pinned to one version, since another may draw the window in another way.
+# It has to be 1.19 or later: earlier versions can leave texts undrawn and, on Windows, a window see-through.
+# `unstable-winit-030` is for the window's icon on Windows (gui/src/main.rs).
+slint = { version = "=1.19.1", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software", "accessibility", "unstable-winit-030"] }
+# The screenshot. Slint brings both crates already, arboard for copying text: `image-data` adds pictures to it.
+arboard = { version = "3.7", default-features = false, features = ["image-data"] }
+png = "0.18"
+
+[build-dependencies]
+slint-build = "=1.19.1"
+# These two draw the program's icon for Windows (gui/build.rs). Slint brings both already.
+png = "0.18"
+resvg = { version = "0.49", default-features = false }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_System_EventLog", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_Power", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_HiDpi", "Win32_UI_WindowsAndMessaging"] }
+
+[profile.release]
+opt-level = 3

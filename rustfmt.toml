@@ -1,0 +1,2 @@
+# The source is laid out by hand, with long lines. This keeps `cargo fmt` from changing all of it.
+disable_all_formatting = true

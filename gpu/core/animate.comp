@@ -1,0 +1,69 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+// Places this frame's rocks, ground patches and lights. Everything follows from the seed and the frame number.
+#include "common.glsl"
+
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 1, std430) writeonly buffer Instances { Instance inst[]; };
+layout(set = 0, binding = 2, std430) writeonly buffer Lights { Light lights[]; };
+layout(push_constant) uniform Push { uint what; } P;  // 0: instances, 1: lights
+
+const int MAX_SPAN = 24;  // a light is entered in at most MAX_SPAN x MAX_SPAN tiles
+
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (P.what == 1u) {
+        if (i >= F.lights) return;
+        uint h = hash(i ^ F.seed ^ 0x51ed270bu);
+        vec2 home = (vec2(unit(h), unit(hash(h))) - 0.5) * AREA;
+        float phase = unit(hash(h + 1u)) * 6.2831853;
+        vec2 xz = home + 8.0 * vec2(cos(F.time * 0.7 + phase), sin(F.time * 0.9 + phase));
+        float y = ground(xz, F.seed) + 1.0 + 5.0 * unit(hash(h + 2u));
+        float radius = 4.0 + 10.0 * unit(hash(h + 3u));
+        vec3 color = 0.4 + 2.6 * vec3(unit(hash(h + 4u)), unit(hash(h + 5u)), unit(hash(h + 6u)));
+        lights[i].pos_radius = vec4(xz.x, y, xz.y, radius);
+        lights[i].color = color;
+        // Which screen tiles can it reach? The light-list pass looks these up for every tile.
+        uint rect = 255u;
+        vec4 clip = F.view_proj * vec4(xz.x, y, xz.y, 1.0);
+        if (clip.w >= 0.5) {  // not behind the camera, nor too close to place
+            vec2 centre = (clip.xy / clip.w * 0.5 + 0.5) * F.size.xy;
+            float reach = radius / clip.w * F.size.y * 1.2;  // radius in pixels, a little generous
+            if (centre.x + reach >= 0.0 && centre.y + reach >= 0.0 && centre.x - reach <= F.size.x && centre.y - reach <= F.size.y) {
+                ivec2 tiles = ivec2(F.tiles_x, F.tiles_y);
+                ivec2 lo = clamp(ivec2(floor((centre - reach) / float(TILE))), ivec2(0), tiles - 1);
+                ivec2 hi = clamp(ivec2(floor((centre + reach) / float(TILE))), ivec2(0), tiles - 1);
+                hi = min(hi, lo + MAX_SPAN - 1);
+                rect = uint(lo.x) | uint(lo.y) << 8 | uint(hi.x) << 16 | uint(hi.y) << 24;
+            }
+        }
+        lights[i].rect = rect;
+        return;
+    }
+    if (i >= F.rocks + F.patches) return;
+    Instance I;
+    if (i < F.rocks) {
+        uint h = hash(i ^ F.seed);
+        vec2 home = (vec2(unit(h), unit(hash(h))) - 0.5) * AREA;
+        float phase = unit(hash(h + 1u)) * 6.2831853;
+        vec2 xz = home + 2.0 * vec2(sin(F.time * 0.5 + phase), cos(F.time * 0.4 + phase));
+        float u = unit(hash(h + 2u));
+        float size = 0.5 + 3.0 * u * u;
+        vec3 axis = normalize(vec3(unit(hash(h + 3u)), unit(hash(h + 4u)), unit(hash(h + 5u))) - 0.5 + 1e-3);
+        float angle = F.time * (0.2 + unit(hash(h + 6u))) + phase;
+        I.pos_scale = vec4(xz.x, ground(xz, F.seed) + size * 0.5, xz.y, size);
+        I.rot = vec4(axis * sin(angle * 0.5), cos(angle * 0.5));
+        // One rock in four has holes cut by the alpha test.
+        float cut = (h & 3u) == 0u ? 0.35 + 0.25 * unit(hash(h + 7u)) : 0.0;
+        I.params = vec4(0.0, float(hash(h + 8u) % uint(TEX_LAYERS)), cut, float(h & 0xffffu));
+    } else {
+        uint p = i - F.rocks;
+        float across = float(F.patches_across);
+        float side = AREA / across;
+        vec2 corner = vec2(float(p % F.patches_across), float(p / F.patches_across)) * side - 0.5 * AREA;
+        I.pos_scale = vec4(corner.x, 0.0, corner.y, side);
+        I.rot = vec4(0.0, 0.0, 0.0, 1.0);
+        I.params = vec4(1.0, float(p % uint(TEX_LAYERS)), 0.0, 0.0);
+    }
+    inst[i] = I;
+}

@@ -1,0 +1,76 @@
+# Builds a version for its tag, such as v0.1.0, and puts the zip in a draft release, if everything in check.yml passes
+# for that commit too. Only people with write access to the repository see the draft, until one of them publishes it.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Check
+    uses: ./.github/workflows/check.yml
+
+  build:
+    name: Build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The tag is the version in Cargo.toml
+        run: |
+          id=$(cargo pkgid)
+          version=v${id##*[#@]}
+          if [ "$GITHUB_REF_NAME" != "$version" ]; then
+            echo "The tag is $GITHUB_REF_NAME and Cargo.toml has $version."; exit 1
+          fi
+      - name: Install what the build needs
+        run: |
+          sudo apt-get update && sudo apt-get install --yes --no-install-recommends libfontconfig-dev libvulkan1 llvm mesa-vulkan-drivers pkg-config
+          cargo install --locked cargo-xwin@0.23.1
+      # If it isn't, the Core tests pass and check nothing (tests/core.rs).
+      - name: Mesa's software driver is where the Core tests look for it
+        run: ls /usr/share/vulkan/icd.d/lvp_icd.json
+      # The tests in the release build, the program and the zip. Four tests at a time, because some depend on timing.
+      - name: Test and build
+        run: RUST_TEST_THREADS=4 ./build-win.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: zip
+          path: win/mogaki-*-windows-x64.zip
+          if-no-files-found: error
+
+  # A separate job, so that nothing the build runs has write access to the repository.
+  draft:
+    name: Draft release
+    needs: [check, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: zip
+      # Records which commit and workflow the zip was made from. Available for public repositories only.
+      - name: Attest where the zip comes from
+        if: ${{ !github.event.repository.private }}
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: mogaki-*-windows-x64.zip
+      # Without notes. They are written in the draft before it is published.
+      - name: Make the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          # GitHub doesn't offer a version such as 0.2.0-beta.1 as the latest one if it is marked as a pre-release.
+          case ${GITHUB_REF_NAME%%+*} in *-*) before=--prerelease ;; *) before= ;; esac
+          gh release create "$GITHUB_REF_NAME" mogaki-*-windows-x64.zip --draft $before --verify-tag --title "Mogaki ${GITHUB_REF_NAME#v}" --notes ""

@@ -1,0 +1,28 @@
+Mogaki: stress test for the core, XBAR, SYS and video clocks of NVIDIA graphics cards
+Copyright (C) 2026 huskbound
+
+This program is free software: you can redistribute it and/or modify it under the terms of the GNU General
+Public License as published by the Free Software Foundation, either version 3 of the License, or (at your
+option) any later version.
+
+This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the
+implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License
+for more details.
+
+You should have received a copy of the GNU General Public License along with this program, in the file
+LICENSE. If not, see <https://www.gnu.org/licenses/>.
+
+
+Additional permission under GNU GPL version 3 section 7
+
+If you modify this Program, or any covered work, by linking or combining it with the libraries of NVIDIA
+Corporation's graphics driver or of the NVIDIA CUDA Toolkit (or a modified version of those libraries),
+containing parts covered by the terms of NVIDIA's licences for them, the licensors of this Program grant you
+additional permission to convey the resulting work.
+
+
+What this covers
+
+These terms are for every file in this repository, except those that carry a notice of their own and those
+listed in THIRD-PARTY-LICENSES.txt. The additional permission is given for this program's own code only. It
+doesn't extend to the parts by others, Slint among them.

@@ -1,0 +1,26 @@
+#version 460
+// Fills the job's pool once, from the hash of each word's position.
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0, std430) writeonly buffer Pool { uint pool[]; };
+layout(push_constant) uniform Push {
+    uint seed;
+    uint job;     // here the row that is filled
+    uint steps;   // arithmetic steps in a burst
+    uint rounds;  // stalls and bursts per element
+    uint mask;    // words in the pool, minus one
+    uint count;   // elements in this job
+    uint base;    // where this job's sums start
+} P;
+
+uint hash(uint i) {
+    i *= 2654435761u;
+    i ^= i >> 15;
+    i *= 0x85ebca6bu;
+    return i ^ (i >> 13);
+}
+
+void main() {
+    // The pool is filled in rows of `count` words; `job` is the row.
+    uint i = P.job * P.count + gl_GlobalInvocationID.x;
+    if (gl_GlobalInvocationID.x < P.count && i <= P.mask) pool[i] = hash(i ^ P.seed);
+}

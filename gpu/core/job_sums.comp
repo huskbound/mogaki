@@ -1,0 +1,29 @@
+#version 460
+// Adds up a job's results. Each thread adds 64 of them to one of 32 sums.
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 1, std430) readonly buffer Out { uint result[]; };
+layout(set = 0, binding = 2, std430) buffer Sums { uint sums[]; };
+layout(push_constant) uniform Push {
+    uint seed;
+    uint job;     // differs from frame to frame
+    uint steps;   // arithmetic steps in a burst
+    uint rounds;  // stalls and bursts per element
+    uint mask;    // words in the pool, minus one
+    uint count;   // elements in this job
+    uint base;    // where this job's sums start
+} P;
+
+uint hash(uint i) {
+    i *= 2654435761u;
+    i ^= i >> 15;
+    i *= 0x85ebca6bu;
+    return i ^ (i >> 13);
+}
+
+void main() {
+    uint first = gl_GlobalInvocationID.x * 64u;
+    if (first >= P.count) return;
+    uint sum = 0u;
+    for (uint e = first; e < min(first + 64u, P.count); e++) sum += hash(result[e] ^ e);
+    atomicAdd(sums[P.base + (gl_GlobalInvocationID.x & 31u)], sum);
+}

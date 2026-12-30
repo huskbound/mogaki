@@ -1,0 +1,39 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+// Writes where every rock is this frame in the form the card's ray tracing wants, for the build of the tree
+// that rays are traced against. A game does this every frame for everything that moved.
+#include "common.glsl"
+
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 1, std430) readonly buffer Instances { Instance inst[]; };
+struct Placed {
+    vec4 row0, row1, row2;  // where and how it lies: three rows of a matrix
+    uint number_mask;       // its number in the low 24 bits, which rays see it in the high 8
+    uint flags;             // in the high 8 bits
+    uvec2 shape;            // the address of the tree of its triangles
+};
+layout(set = 0, binding = 22, std430) writeonly buffer PlacedOut { Placed placed[]; };
+layout(set = 0, binding = 23, std430) readonly buffer Shapes { uvec2 shapes[5]; };  // four rocks, then the ground
+
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i > F.rocks) return;
+    Placed p;
+    p.number_mask = i | 0xff000000u;
+    p.flags = 0x05000000u;  // solid, and seen from both sides
+    if (i < F.rocks) {
+        Instance I = inst[i];
+        float s = I.pos_scale.w;
+        vec3 x = rotate(I.rot, vec3(1.0, 0.0, 0.0)) * s, y = rotate(I.rot, vec3(0.0, 1.0, 0.0)) * s, z = rotate(I.rot, vec3(0.0, 0.0, 1.0)) * s;
+        p.row0 = vec4(x.x, y.x, z.x, I.pos_scale.x);
+        p.row1 = vec4(x.y, y.y, z.y, I.pos_scale.y);
+        p.row2 = vec4(x.z, y.z, z.z, I.pos_scale.z);
+        p.shape = shapes[uint(I.params.w) & 3u];
+    } else {
+        p.row0 = vec4(1.0, 0.0, 0.0, 0.0);
+        p.row1 = vec4(0.0, 1.0, 0.0, 0.0);
+        p.row2 = vec4(0.0, 0.0, 1.0, 0.0);
+        p.shape = shapes[4];
+    }
+    placed[i] = p;
+}

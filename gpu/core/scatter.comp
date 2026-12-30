@@ -1,0 +1,24 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+// Adds what one pixel in four sees to a hash grid in world space. The grid is much larger than the card's
+// L2 cache, so each update lands somewhere unrelated to the last one.
+#include "common.glsl"
+
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 5, std430) buffer Grid { uint grid[]; };
+layout(set = 0, binding = 10) uniform usampler2D gbuf_id;
+layout(set = 0, binding = 11) uniform sampler2D depth;
+
+void main() {
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy) * 2 + ivec2(F.frame & 1u, (F.frame >> 1) & 1u);
+    if (px.x >= int(F.size.x) || px.y >= int(F.size.y)) return;
+    float z = texelFetch(depth, px, 0).r;
+    if (z >= 1.0) return;
+    vec3 world = world_at(vec2(px) + 0.5, z);
+    ivec3 cell = ivec3(floor(world * 2.0));
+    uint id = texelFetch(gbuf_id, px, 0).r;
+    for (uint k = 0u; k < 4u; k++) {
+        uint slot = cell_hash(cell, F.seed ^ (k * 0x9e3779b9u)) & F.grid_mask;
+        atomicAdd(grid[slot], (id & 0xffu) + 1u);
+    }
+}

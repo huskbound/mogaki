@@ -366,7 +366,15 @@ def run(name):
             click("AppWindow::start-stop")
         time.sleep(wait)
         shot(name)
-        expect(texts(), "Start", *end)
+        screen = texts()
+        try:
+            expect(screen, "Start", *end)
+        except Failed:
+            # Before the click on Stop, a picture is taken and the texts are read. On a busy PC that takes long enough
+            # for a test that was to run four seconds to run five.
+            if stop_after != 4 or not any("0:04" in text for text in end):
+                raise
+            expect(screen, "Start", *(text.replace("0:04", "0:05") for text in end))
         if result != "nothing_ran":
             # The texts are the same if nothing is drawn in the chart. It has the readings and, at each error, a line
             # one pixel wide through all strips. An error that ends the test is at the chart's right edge.
@@ -1634,8 +1642,9 @@ def an_axis_of_a_running_test_glides_to_its_new_top():
     to 4,500, then to 6,000 and to 8,000. Pictures are taken as fast as possible. In each one the height of the line
     is measured where the test was 4 seconds old, at 4,000 GB/s.
 
-    The check needs a picture from during one of the two movements. A PC that takes about half a second or longer for
-    a picture can miss both, and then the check fails although the axis glides."""
+    The check needs a picture from during one of the two movements. A PC that takes about half a second for a picture
+    can miss both. So where a picture usually takes longer than a third of a second, that one isn't asked for, and the
+    rest is checked: where the line begins and ends, that it only goes down, and how long a movement takes."""
     app, runs = start("glide", "xbar=faster@8,faster@12")
     try:
         click("AppWindow::start-stop")
@@ -1666,11 +1675,12 @@ def an_axis_of_a_running_test_glides_to_its_new_top():
         # movement of half a second is seen once or twice.
         stops = [rows_down(4500), rows_down(6000), rows_down(8000)]
         on_the_way = [y for y in ys if all(abs(y - stop) > 1.5 for stop in stops)]
-        if not on_the_way:
+        between = sorted(later - earlier for (earlier, _), (later, _) in zip(levels, levels[1:]))
+        usual, longest = between[len(between) // 2], between[-1]
+        if not on_the_way and usual <= 1 / 3:
             raise Failed(f"the axis should have been seen on its way to a new top, and the line with it: {found}")
         # The movement has to be short: from the last picture of one axis to the first of the next, half a second and
         # the time that two pictures take.
-        longest = max(later - earlier for (earlier, _), (later, _) in zip(levels, levels[1:]))
         for before, after in zip(stops, stops[1:]):
             left, there = max(at for at, y in levels if abs(y - before) <= 1.5), min(at for at, y in levels if abs(y - after) <= 1.5)
             if there - left > 0.5 + 2 * longest:

@@ -17,14 +17,52 @@ use std::time::{Duration, Instant};
 /// From Ubuntu's package mesa-vulkan-drivers.
 const SOFTWARE_DRIVER: &str = "/usr/share/vulkan/icd.d/lvp_icd.json";
 
-/// The Core test on that driver. None if the driver isn't installed.
+/// How many of these tests run at a time, and how many threads the driver gets for each of them. The driver does the
+/// card's work on the CPU and takes a thread for every core. Side by side on a small PC the loads get so slow that
+/// one isn't ready within the engine's 90 seconds, so with fewer than eight cores they run one after the other.
+fn share_of_the_pc() -> (usize, usize) {
+    let cores = std::thread::available_parallelism().map_or(1, |cores| cores.get());
+    let at_a_time = (cores / 4).max(1);
+    (at_a_time, cores / at_a_time)
+}
+
+/// Waits until this test may start its load. The turn is the test's until its thread ends, which is when the test
+/// has ended: the test runner gives every test a thread of its own.
+fn wait_for_a_turn() {
+    use std::sync::{Condvar, Mutex};
+    static RUNNING: (Mutex<usize>, Condvar) = (Mutex::new(0), Condvar::new());
+    struct Turn;
+    impl Drop for Turn {
+        fn drop(&mut self) {
+            *RUNNING.0.lock().unwrap() -= 1;
+            RUNNING.1.notify_all();
+        }
+    }
+    thread_local!(static MINE: std::cell::RefCell<Option<Turn>> = const { std::cell::RefCell::new(None) });
+    MINE.with(|mine| {
+        // A test that starts a second load does that in the turn it has.
+        if mine.borrow().is_none() {
+            let mut running = RUNNING.0.lock().unwrap();
+            while *running >= share_of_the_pc().0 {
+                running = RUNNING.1.wait(running).unwrap();
+            }
+            *running += 1;
+            *mine.borrow_mut() = Some(Turn);
+        }
+    });
+}
+
+/// The Core test on that driver, once it is this test's turn. None if the driver isn't installed.
 fn core(options: &[&str], runs: &Path) -> Option<Command> {
     if !Path::new(SOFTWARE_DRIVER).exists() {
         eprintln!("NOT CHECKED: {SOFTWARE_DRIVER} isn't there.");
         return None;
     }
+    wait_for_a_turn();
     let mut test = mogaki();
     test.arg("core").args(options).arg("--runs").arg(runs).env("VK_ICD_FILENAMES", SOFTWARE_DRIVER).env("STRESS_ANY_CARD", "1").env("STRESS_CORE_TINY", "1").env("STRESS_CLOCKS", "off");
+    // Mesa's name for the number of the software driver's threads.
+    test.env("LP_NUM_THREADS", share_of_the_pc().1.to_string());
     Some(test)
 }
 

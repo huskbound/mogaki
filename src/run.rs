@@ -218,7 +218,7 @@ pub struct Run {
     any_line: bool,
     /// When the run file says the test started. The loads are not ready yet then.
     test_start: Option<f64>,
-    /// The Video load's references are being recorded.
+    /// The Video load's references are being recorded, or were and the loads are getting ready.
     preparing: bool,
     last_sample: Option<f64>,
     /// What was measured of each clock in the last second, by `Clock::index`.
@@ -411,12 +411,13 @@ impl Run {
             CHECKING_THE_LOG.to_string()
         } else if self.error.is_some() || self.test_ended.is_some() {
             STOPPING.to_string()
-        } else if self.preparing {
-            PREPARING.to_string()
-        } else if self.test_start.is_some() {
+        } else if self.test_began.is_some() {
             let running: Vec<Load> = self.loads.iter().filter(|row| !matches!(row.state, LoadState::LeftOut(_))).map(|row| row.load).collect();
             format!("Running {}", crate::text::names(&running))
+        } else if self.preparing {
+            PREPARING.to_string()
         } else {
+            // Also while the loads get ready, which a load says of itself too.
             "Starting ...".to_string()
         }
     }
@@ -473,7 +474,6 @@ impl Run {
             }
             "load_end" | "load_killed" => {
                 let Some(load) = load else { return };
-                self.preparing &= !reference;
                 let row = self.row(load);
                 if matches!(row.state, LoadState::Preparing | LoadState::Starting | LoadState::Running) {
                     row.state = if reference { LoadState::Waiting } else { LoadState::Stopped };
@@ -493,10 +493,7 @@ impl Run {
                     row.speed = None;
                 }
             }
-            "test_start" => {
-                self.test_start = Some(t);
-                self.preparing = false;
-            }
+            "test_start" => self.test_start = Some(t),
             "sample" => self.take_sample(|field| line[field].as_f64(), t),
             // The engine was held up until now, and didn't count that time.
             "held_up" => self.last_sample = Some(t),
@@ -525,6 +522,7 @@ impl Run {
             let waiting = self.loads.iter().any(|row| !matches!(row.state, LoadState::Running | LoadState::LeftOut(_)));
             if !waiting && self.loads.iter().any(|row| row.state == LoadState::Running) {
                 self.test_began = Some(t);
+                self.preparing = false;
             }
         }
     }
@@ -771,8 +769,9 @@ mod tests {
             json!({"t": 1.0, "type": "load_ready", "load": "xbar", "info": "ready"}),
             json!({"t": 1.5, "type": "sample", "temp": 40, "core": 3000, "xbar_gbs": 4000.0}),
         ]);
-        assert_eq!((run.test_began, run.loads[0].tested_secs, run.status().as_str()), (None, 0.0, "Running XBAR + SYS"));
+        assert_eq!((run.test_began, run.loads[0].tested_secs, run.status().as_str()), (None, 0.0, "Starting ..."));
         run.take(&json!({"t": 2.0, "type": "load_ready", "load": "sys", "info": "ready"}));
+        assert_eq!(run.status(), "Running XBAR + SYS");
         run.take(&json!({"t": 2.5, "type": "sample", "temp": 41, "core": 3100, "xbar_gbs": 4000.0, "sys_gbs": 150.0}));
         run.take(&json!({"t": 3.5, "type": "sample", "temp": 42, "core": 3050, "xbar_gbs": 4010.0, "sys_gbs": 151.0}));
         assert_eq!(run.test_began, Some(2.0));
@@ -781,6 +780,24 @@ mod tests {
         assert_eq!(run.series.len(), 3);
         assert!(run.series.column(Column::SysSpeed)[0].is_nan() && run.series.column(Column::SysSpeed)[2] == 151.0);
         assert_eq!(run.test_secs(), Some(1.5));
+    }
+
+    #[test]
+    fn a_run_is_being_prepared_from_the_first_reference_until_every_load_is_ready() {
+        let mut run = run_of(&[json!({"t": 0.0, "type": "run_start", "test": "video", "loads": ["video"]})]);
+        let mut said = vec![run.status()];
+        for line in [
+            json!({"t": 0.1, "type": "load_start", "load": "video-ref"}),
+            json!({"t": 2.0, "type": "load_end", "load": "video-ref", "exit": "exit code: 0"}),
+            json!({"t": 2.0, "type": "test_start", "loads": ["video"]}),
+            json!({"t": 2.1, "type": "load_start", "load": "video"}),
+            json!({"t": 2.4, "type": "load_ready", "load": "video", "info": ""}),
+        ] {
+            run.take(&line);
+            said.push(run.status());
+        }
+        assert_eq!(said, ["Starting ...", PREPARING, PREPARING, PREPARING, PREPARING, "Running Video"]);
+        assert_eq!(run.test_began, Some(2.4));
     }
 
     #[test]

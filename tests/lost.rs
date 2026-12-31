@@ -319,7 +319,9 @@ fn a_run_whose_file_is_gone_at_the_end_is_not_called_saved() {
 fn the_folder_of_the_video_references_is_the_programs_own_and_is_gone_after_the_run() {
     use std::os::unix::fs::PermissionsExt;
     let (runs, temp) = (new_folder("lost_own_folder"), new_folder("lost_own_folder_temp"));
-    let mut child = test("combined --for 0.5", &runs, "xbar=").env("TMPDIR", &temp).spawn().unwrap();
+    // A test of a second. The engine counts the time tested from reading to reading, so on a busy PC a shorter one
+    // can end as one in which nothing ran.
+    let mut child = test("combined --for 1", &runs, "xbar=").env("TMPDIR", &temp).spawn().unwrap();
     common::wait_for(&runs, "the test's start", |lines| lines.iter().any(|line| line["type"] == "test_start"));
     let made: Vec<PathBuf> = std::fs::read_dir(&temp).unwrap().map(|entry| entry.unwrap().path()).collect();
     let [folder] = &made[..] else { panic!("one folder for the references: {made:?}") };
@@ -338,7 +340,7 @@ fn a_folder_that_is_already_there_is_not_taken_for_the_video_references() {
     std::env::vars_os().map(|(name, _)| name).filter(|name| name.to_string_lossy().starts_with("STRESS_")).for_each(|name| {
         shell.env_remove(name);
     });
-    shell.args(["-c", r#"mkdir "$TMPDIR/mogaki_references_$$" && echo theirs > "$TMPDIR/mogaki_references_$$/hevc.bin" && exec "$0" "$@""#, env!("CARGO_BIN_EXE_mogaki"), "combined", "--for", "0.5", "--runs"]).arg(&runs)
+    shell.args(["-c", r#"mkdir "$TMPDIR/mogaki_references_$$" && echo theirs > "$TMPDIR/mogaki_references_$$/hevc.bin" && exec "$0" "$@""#, env!("CARGO_BIN_EXE_mogaki"), "combined", "--for", "1", "--runs"]).arg(&runs)
         .env("STRESS_FAKE", "xbar=").env("STRESS_CLOCKS", "off").env("TMPDIR", &temp).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let engine = shell.spawn().unwrap();
     let theirs = temp.join(format!("mogaki_references_{}", engine.id()));

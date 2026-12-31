@@ -22,7 +22,9 @@ jobs:
         with:
           persist-credentials: false
       # The Core tests run on Mesa's software driver. llvm has the resource compiler that the program for Windows needs.
+      # Installing takes seconds. With a limit, a package server that doesn't answer can't use up the job's hour.
       - name: Install what the lints and tests need
+        timeout-minutes: 10
         run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends libfontconfig-dev libvulkan1 llvm mesa-vulkan-drivers pkg-config
       # If it isn't, the Core tests pass and check nothing (tests/core.rs).
       - name: Mesa's software driver is where the Core tests look for it
@@ -49,6 +51,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install what the GUI needs
+        timeout-minutes: 10
         run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends libfontconfig-dev pkg-config
       - name: Click through the window
         run: python3 gui/check.py --shots "$RUNNER_TEMP/shots"
@@ -68,10 +71,12 @@ jobs:
         with:
           persist-credentials: false
       - name: Install the shader compiler
+        timeout-minutes: 10
         run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends glslang-tools spirv-tools
       # The parts of CUDA 13.5.1 that compile the .cu files, from NVIDIA. They are under NVIDIA's licence for the CUDA
       # Toolkit (https://docs.nvidia.com/cuda/eula). The checksums are those of NVIDIA's list, redistrib_13.5.1.json.
       - name: Download NVIDIA's compiler
+        timeout-minutes: 10
         run: |
           mkdir "$RUNNER_TEMP/cuda" && cd "$RUNNER_TEMP"
           while read -r sum part version; do

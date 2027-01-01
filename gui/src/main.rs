@@ -312,6 +312,8 @@ fn window() -> Result<(), slint::PlatformError> {
         }
     });
     ui.global::<About>().set_version(env!("CARGO_PKG_VERSION").into());
+    // `repository` in Cargo.toml. The page shows it without the "https://" and opens it with it.
+    ui.global::<About>().set_page(env!("CARGO_PKG_REPOSITORY").trim_start_matches("https://").into());
     ui.global::<About>().on_show({
         let (app, weak) = (app.clone(), ui.as_weak());
         move || {

@@ -201,6 +201,8 @@ export global About {
     in property <bool> shown;
     // "0.1.0"
     in property <string> version;
+    // The program's page on GitHub, as the link shows it: "github.com/huskbound/mogaki"
+    in property <string> page;
     callback show();
 }
 
@@ -1071,6 +1073,8 @@ component Link inherits Rectangle {
     in property <string> text;
     // Always underlined, and not only under the pointer or with the keyboard focus.
     in property <bool> underlined;
+    // How large its text is.
+    in property <length> size: 0.85rem;
     // A key did it. Called just before `clicked`.
     callback keyed();
     callback clicked();
@@ -1088,7 +1092,7 @@ component Link inherits Rectangle {
     label := Text {
         text: root.text;
         color: touch.has-hover || scope.has-focus ? Theme.text : Theme.text-2;
-        font-size: 0.85rem;
+        font-size: root.size;
         font-weight: 500;
         accessible-role: none;
     }
@@ -1462,8 +1466,11 @@ component AboutPage inherits Rectangle {
             horizontal-alignment: center;
             color: Theme.text-2;
         }
+        // The empty rows of this page give most of their height to a low window, so that the page fits.
         Rectangle {
-            height: Theme.pad;
+            preferred-height: Theme.pad;
+            min-height: Theme.pad / 4;
+            max-height: Theme.pad;
         }
         Text {
             text: "A modern stress test for NVIDIA graphics cards.";
@@ -1480,7 +1487,27 @@ component AboutPage inherits Rectangle {
             font-size: 0.85rem;
         }
         Rectangle {
-            height: 2 * Theme.pad;
+            preferred-height: Theme.gap;
+            min-height: 0px;
+            max-height: Theme.gap;
+        }
+        // Opens the program's page on GitHub. Only as wide as its text, so that a click beside it does nothing.
+        HorizontalLayout {
+            alignment: center;
+            page := Link {
+                text: About.page;
+                underlined: true;
+                // As large as the line on what the program is.
+                size: 1rem;
+                clicked => {
+                    Platform.open-url("https://" + About.page);
+                }
+            }
+        }
+        Rectangle {
+            preferred-height: 2 * Theme.pad;
+            min-height: Theme.pad / 4;
+            max-height: 2 * Theme.pad;
         }
         HorizontalLayout {
             alignment: center;

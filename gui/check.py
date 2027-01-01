@@ -2534,10 +2534,13 @@ def about(test="Combined"):
 
 
 def the_about_page_has_slints_notice():
-    """The About button opens a page with the program's icon, name and version, and Slint's notice. As with the
-    history, its button is lit, and the other buttons of the top row lead away from it. A running test goes on."""
+    """The About button opens a page with the program's icon, name and version, a link to its page on GitHub, and
+    Slint's notice. As with the history, its button is lit, and the other buttons of the top row lead away from it. A
+    running test goes on."""
     with open(os.path.join(HERE, "..", "Cargo.toml")) as f:
-        version = re.search(r'^version = "([^"]+)"', f.read(), re.M).group(1)
+        manifest = f.read()
+    version = re.search(r'^version = "([^"]+)"', manifest, re.M).group(1)
+    page = re.search(r'^repository = "https://([^"]+)"', manifest, re.M).group(1)
     runs = os.path.join(WORK, "about")
     a_run_with_known_values(os.path.join(runs, "run_20261219_100000_combined.jsonl"))
     app, _ = start("about", "xbar=")
@@ -2547,17 +2550,19 @@ def the_about_page_has_slints_notice():
         buttons = where_the_buttons_are()
         about()
         shot("about")
-        # The name, the version, a line on what the program is, one on the licence, and Slint's notice.
+        # The name, the version, a line on what the program is, one on the licence, the link, and Slint's notice.
         expect(texts(), f"History | About | Start | Mogaki | Version {version} | A modern stress test for NVIDIA graphics cards. | "
-               "© 2026 huskbound. Free software under the GNU GPL 3 (see LICENSE.txt), with no warranty. | https://slint.dev | #MadeWithSlint | Version ",
+               f"© 2026 huskbound. Free software under the GNU GPL 3 (see LICENSE.txt), with no warranty. | {page} | https://slint.dev | #MadeWithSlint | Version ",
                "https://slint.dev/", "!Started | Test")
         if where_the_buttons_are() != buttons or underlined() != ["Combined"]:
             raise Failed(f"with About lit the buttons of the top row should stay where they are, {buttons}, with the line under the chosen test: {where_the_buttons_are()}, {underlined()}")
         # Slint's notice is its logo, which is drawn as a light badge on the dark window.
         found = json.loads(tool("find_elements_by_id", {"windowHandle": ROOT, "elementsId": "AboutPage::slint-notice"})[0]["text"])
         notice = json.loads(tool("get_element_properties", {"elementHandle": found["elementHandles"][0]})[0]["text"])
-        x, y = (round(notice["absolutePosition"][k]) for k in "xy")
-        width, height = (round(notice["size"][k]) for k in ("width", "height"))
+        # Its place in whole pixels, with the pixels that its edges are partly in: the page is centred, so they are
+        # seldom on whole ones.
+        x, y = (math.floor(notice["absolutePosition"][k]) for k in "xy")
+        width, height = (math.ceil(notice["absolutePosition"][k] + notice["size"][side]) - first for k, side, first in (("x", "width", x), ("y", "height", y)))
         rows = pixels(picture())
         light = sum(1 for row in rows[y:y + height] for red, green, blue in row[x:x + width] if min(red, green, blue) > 230)
         if width < 200 or height < 60 or light < 5000:
@@ -2575,11 +2580,28 @@ def the_about_page_has_slints_notice():
             brightest = max(max(row) for row in rows[top:top + high])
             if brightest != BRIGHT:
                 raise Failed(f"{name!r} should be drawn in the colour of the bright texts: {brightest}")
-        # The notice opens Slint's website, so it is a button, and a stop for Tab with an outline. It isn't pressed
-        # here, which would open a browser.
+        # The link and the notice each open a website, so they are buttons named after their addresses, and stops
+        # for Tab: the link first, which is brighter then, and the notice with an outline. Neither is pressed here,
+        # which would open a browser.
         tree = json.loads(tool("get_element_tree", {"elementHandle": ROOT, "maxElements": 2000})[0]["text"])
-        if not any("button" in element.get("accessibleRole", "").lower() and element.get("accessibleLabel") == "https://slint.dev" for element in tree["elements"]):
+        def button(name):
+            return next((element for element in tree["elements"] if "button" in element.get("accessibleRole", "").lower() and element.get("accessibleLabel") == name), None)
+        if button("https://slint.dev") is None:
             raise Failed("Slint's notice should be a button named after the address that it opens")
+        link = button(page)
+        if link is None:
+            raise Failed(f"the link to the program's page should be a button named {page}")
+        # The link is under the line on the licence and above the notice, and as large as the line on what the
+        # program is.
+        def place(element):
+            return [round(element["absolutePosition"][k]) for k in "xy"] + [round(element["size"][k]) for k in ("width", "height")]
+        link_x, link_y, link_width, link_height = place(link)
+        licence, line = (place(next(element for element in tree["elements"] if element.get("accessibleLabel", "").startswith(begins))) for begins in ("© 2026", "A modern stress test"))
+        if not licence[1] + licence[3] <= link_y <= link_y + link_height <= y:
+            raise Failed(f"the link should be between the line on the licence and Slint's notice: it is at {link_y} to {link_y + link_height}, the line ends at {licence[1] + licence[3]} and the notice begins at {y}")
+        if abs(link_height - line[3]) > 1:
+            raise Failed(f"the link should be as large as the line on what the program is: {link_height} and {line[3]} pixels high")
+        on_the_link = 0
         for _ in range(12):
             press("\t")
             time.sleep(0.15)
@@ -2587,9 +2609,13 @@ def the_about_page_has_slints_notice():
             changed = sum(1 for before, after in zip(rows[y:y + height], tabbed[y:y + height]) for a, b in zip(before[x:x + width], after[x:x + width]) if a != b)
             if changed:
                 break
+            on_the_link = max(on_the_link, sum(1 for before, after in zip(rows[link_y:link_y + link_height], tabbed[link_y:link_y + link_height])
+                                               for a, b in zip(before[link_x:link_x + link_width], after[link_x:link_x + link_width]) if a != b))
         shot("about-tab")
         if changed < 2 * (width + height) - 40:
             raise Failed(f"Tab should reach Slint's notice and draw a line around it: {changed} pixels are different")
+        if on_the_link < link_width:
+            raise Failed(f"Tab should reach the link before Slint's notice, and the link should be brighter then: {on_the_link} pixels were different")
         # A second click on About changes nothing.
         click("AppWindow::about")
         time.sleep(0.3)
